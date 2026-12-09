@@ -173,6 +173,19 @@ class VariableSerializer(serializers.ModelSerializer):
         model = Variable
         fields = ["id", "environment", "collection", "key", "value", "is_secret"]
 
+    def _can_read_secret(self, instance):
+        # Only people who can edit the scope see the real value of a secret. Viewers get the mask.
+        user = self.context["request"].user
+        if instance.environment_id:
+            return permissions.can_edit_workspace_content(user, instance.environment.workspace_id)
+        return permissions.can_edit_collection(user, instance.collection)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.is_secret and data.get("value") and not self._can_read_secret(instance):
+            data["value"] = SECRET_MASK
+        return data
+
     def validate(self, attrs):
         environment = attrs.get("environment", getattr(self.instance, "environment", None))
         collection = attrs.get("collection", getattr(self.instance, "collection", None))

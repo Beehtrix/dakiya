@@ -213,8 +213,7 @@ class EnvironmentAndVariableTests(ApiTestBase):
         neither = self.post("/api/variables/", self.editor, {"key": "base", "value": "x"})
         self.assertEqual(neither.status_code, 400)
 
-    def test_secret_value_is_returned_for_sending_and_mask_resubmit_keeps_it(self):
-        # Readers receive the value so the desktop app can send requests. The UI masks it on screen.
+    def test_editor_gets_real_secret_value_and_mask_resubmit_keeps_it(self):
         created = self.post(
             "/api/variables/",
             self.editor,
@@ -226,6 +225,20 @@ class EnvironmentAndVariableTests(ApiTestBase):
         var_id = created.json()["id"]
         self.patch(f"/api/variables/{var_id}/", self.editor, {"value": "********"})
         self.assertEqual(Variable.objects.get(pk=var_id).value, "s3cret")
+
+    def test_viewer_sees_masked_environment_secret(self):
+        Variable.objects.create(environment=self.env, key="token", value="s3cret", is_secret=True)
+        Variable.objects.create(environment=self.env, key="base", value="https://x", is_secret=False)
+        viewer_rows = {v["key"]: v["value"] for v in self.get(f"/api/variables/?environment={self.env.id}", self.viewer).json()}
+        self.assertEqual(viewer_rows, {"token": "********", "base": "https://x"})
+
+        editor_rows = {v["key"]: v["value"] for v in self.get(f"/api/variables/?environment={self.env.id}", self.editor).json()}
+        self.assertEqual(editor_rows["token"], "s3cret")
+
+    def test_collection_viewer_sees_masked_collection_secret(self):
+        Variable.objects.create(collection=self.collection, key="api_key", value="k-123", is_secret=True)
+        rows = self.get(f"/api/variables/?collection={self.collection.id}", self.guest).json()
+        self.assertEqual(rows[0]["value"], "********")
 
     def test_viewer_cannot_change_environment_variables(self):
         response = self.post(
