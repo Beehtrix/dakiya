@@ -8,34 +8,74 @@
     <script src="app.js" defer></script>
   </head>
   <body>
-    <div class="app">
+    <!-- Sign-in -->
+    <div id="login-view" class="login-view hidden">
+      <form class="login-card" id="login-form">
+        <div class="workspace-icon big">F</div>
+        <h1>Sign in to Fiberline</h1>
+        <p class="muted">Use your company account.</p>
+        <label class="field">
+          <span class="field-label">Username</span>
+          <input id="login-user" class="kv-input" autocomplete="username" required />
+        </label>
+        <label class="field">
+          <span class="field-label">Password</span>
+          <input id="login-pass" class="kv-input" type="password" autocomplete="current-password" required />
+        </label>
+        <div id="login-error" class="error-text"></div>
+        <button id="login-btn" class="btn-primary wide" type="submit">Sign in</button>
+      </form>
+    </div>
+
+    <!-- Main app -->
+    <div id="app-view" class="app hidden">
       <aside class="sidebar">
         <div class="workspace">
           <div class="workspace-icon">F</div>
-          <div class="workspace-name">Payments</div>
+          <select id="workspace-select" class="select grow" aria-label="Workspace"></select>
         </div>
-        <div class="section-title">Collections</div>
-        <ul class="collection-list" id="collection-list"></ul>
+        <div class="sidebar-actions">
+          <button id="new-workspace" class="add-row" type="button">+ Workspace</button>
+          <button id="share-btn" class="add-row" type="button">Share</button>
+        </div>
+        <div class="section-row">
+          <span class="section-title">Collections</span>
+          <button id="new-collection" class="add-row" type="button">+ New</button>
+        </div>
+        <div id="collection-list"></div>
+        <div class="sidebar-footer">
+          <span id="whoami" class="muted"></span>
+          <button id="logout" class="add-row" type="button">Sign out</button>
+        </div>
       </aside>
 
       <main class="main">
-        <header class="page-header">
+        <header class="page-header topbar">
           <div class="breadcrumb" id="breadcrumb"></div>
+          <div class="topbar-actions">
+            <select id="env-select" class="select" aria-label="Environment"></select>
+            <button id="vars-btn" class="add-row" type="button">Variables</button>
+          </div>
         </header>
 
+        <div id="readonly-note" class="readonly-note hidden">You have read-only access to this collection.</div>
+
         <section class="request-bar">
-          <select id="method" class="select method" aria-label="HTTP method"></select>
-          <input
-            id="url"
-            class="url-input"
-            type="text"
-            placeholder="https://api.example.com/resource"
-            spellcheck="false"
-            autocomplete="off"
-            aria-label="Request URL"
-          />
+          <div class="request-inputs">
+            <select id="method" class="select method" aria-label="HTTP method"></select>
+            <input id="url" class="url-input" type="text" placeholder="https://api.example.com/resource or {{baseUrl}}/resource" spellcheck="false" autocomplete="off" aria-label="Request URL" />
+          </div>
           <button id="send" class="btn-primary" type="button">Send</button>
         </section>
+
+        <div class="save-row">
+          <input id="req-name" class="kv-input req-name" aria-label="Request name" spellcheck="false" />
+          <select id="folder-select" class="select" aria-label="Folder"></select>
+          <button id="save-request" class="btn-secondary" type="button">Save</button>
+          <button id="new-request" class="btn-secondary" type="button">+ Request</button>
+          <button id="new-folder" class="btn-secondary" type="button">+ Folder</button>
+          <button id="delete-request" class="danger-link" type="button">Delete</button>
+        </div>
 
         <section class="panel request-panel">
           <div class="tabs" id="request-tabs" role="tablist"></div>
@@ -51,5 +91,8 @@
         </section>
       </main>
     </div>
+
+    <div id="dialog-root"></div>
+    <div id="toast" class="toast hidden" role="status"></div>
   </body>
 </html>
