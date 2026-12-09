@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Permissions for the main window. The app's own send_request command needs no plugin permission.","local":true,"windows":["main"],"permissions":["core:default"]}}

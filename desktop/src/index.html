@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en-IN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fiberline</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="workspace">
+          <div class="workspace-icon">F</div>
+          <div class="workspace-name">Payments</div>
+        </div>
+        <div class="section-title">Collections</div>
+        <ul class="collection-list" id="collection-list"></ul>
+      </aside>
+
+      <main class="main">
+        <header class="page-header">
+          <div class="breadcrumb" id="breadcrumb"></div>
+        </header>
+
+        <section class="request-bar">
+          <select id="method" class="select method" aria-label="HTTP method"></select>
+          <input
+            id="url"
+            class="url-input"
+            type="text"
+            placeholder="https://api.example.com/resource"
+            spellcheck="false"
+            autocomplete="off"
+            aria-label="Request URL"
+          />
+          <button id="send" class="btn-primary" type="button">Send</button>
+        </section>
+
+        <section class="panel request-panel">
+          <div class="tabs" id="request-tabs" role="tablist"></div>
+          <div class="tab-body" id="request-body"></div>
+        </section>
+
+        <section class="panel response-panel">
+          <div class="response-head">
+            <div class="tabs" id="response-tabs" role="tablist"></div>
+            <div class="response-meta" id="response-meta"></div>
+          </div>
+          <div class="response-body" id="response-body"></div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>
