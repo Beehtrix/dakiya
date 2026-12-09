@@ -1,0 +1,45 @@
+from django.contrib.auth import get_user_model
+from rest_framework import authentication, exceptions
+
+ADMIN_GROUP = "fiberline-admins"
+
+
+class AutheliaHeaderAuthentication(authentication.BaseAuthentication):
+    """Authenticates requests forwarded by Authelia through Caddy's forward_auth.
+
+    Caddy copies Remote-User, Remote-Groups, Remote-Name and Remote-Email from Authelia and
+    overwrites any values the client sent. This is safe only because the backend publishes no
+    port: all traffic must enter through Caddy. Never expose this service directly.
+    """
+
+    def authenticate(self, request):
+        username = request.headers.get("Remote-User", "").strip()
+        if not username:
+            return None
+
+        groups = [g.strip() for g in request.headers.get("Remote-Groups", "").split(",") if g.strip()]
+        email = request.headers.get("Remote-Email", "").strip()
+
+        User = get_user_model()
+        user, _ = User.objects.get_or_create(username=username, defaults={"email": email})
+        if not user.is_active:
+            raise exceptions.AuthenticationFailed("Account is disabled.")
+
+        # Keep the local copy in step with the directory on every request.
+        changed = []
+        if email and user.email != email:
+            user.email = email
+            changed.append("email")
+        is_admin = ADMIN_GROUP in groups
+        if user.is_staff != is_admin:
+            user.is_staff = is_admin
+            changed.append("is_staff")
+        if changed:
+            user.save(update_fields=changed)
+
+        user.directory_groups = groups
+        return (user, None)
+
+    def authenticate_header(self, request):
+        # Makes DRF answer 401 (not 403) when the identity headers are invalid.
+        return "Remote-User"

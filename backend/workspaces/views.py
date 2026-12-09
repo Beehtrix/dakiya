@@ -1,0 +1,266 @@
+from django.db import transaction
+from django.db.models import Q
+from rest_framework import viewsets
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from . import permissions
+from .models import (
+    ApiRequest,
+    Collection,
+    CollectionMember,
+    Environment,
+    Folder,
+    Role,
+    Variable,
+    Workspace,
+    WorkspaceMember,
+)
+from .serializers import (
+    ApiRequestSerializer,
+    CollectionMemberSerializer,
+    CollectionSerializer,
+    EnvironmentSerializer,
+    FolderSerializer,
+    VariableSerializer,
+    WorkspaceMemberSerializer,
+    WorkspaceSerializer,
+)
+
+
+def _filter_by_query(queryset, request, param, field):
+    value = request.query_params.get(param)
+    return queryset.filter(**{field: value}) if value else queryset
+
+
+class WorkspaceViewSet(viewsets.ModelViewSet):
+    serializer_class = WorkspaceSerializer
+
+    def get_queryset(self):
+        return permissions.visible_workspaces(self.request.user).order_by("name")
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        workspace = serializer.save(created_by=self.request.user)
+        # The creator becomes the first admin, so the workspace is never left without one.
+        WorkspaceMember.objects.create(workspace=workspace, user=self.request.user, role=Role.ADMIN)
+
+    def perform_update(self, serializer):
+        self._require_admin(serializer.instance)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_admin(instance)
+        instance.delete()
+
+    def _require_admin(self, workspace):
+        if not permissions.can_manage_workspace(self.request.user, workspace.id):
+            raise PermissionDenied("Admin role required on this workspace.")
+
+
+class WorkspaceMemberViewSet(viewsets.ModelViewSet):
+    serializer_class = WorkspaceMemberSerializer
+
+    def get_queryset(self):
+        visible = permissions.visible_workspaces(self.request.user)
+        queryset = WorkspaceMember.objects.filter(workspace__in=visible).select_related("user", "workspace")
+        return _filter_by_query(queryset, self.request, "workspace", "workspace_id")
+
+    def perform_create(self, serializer):
+        self._require_admin(serializer.validated_data["workspace"].id)
+        serializer.save()
+
+    @transaction.atomic
+    def perform_update(self, serializer):
+        member = serializer.instance
+        self._require_admin(member.workspace_id)
+        new_role = serializer.validated_data.get("role", member.role)
+        if member.role == Role.ADMIN and new_role != Role.ADMIN:
+            self._ensure_another_admin(member)
+        serializer.save()
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        self._require_admin(instance.workspace_id)
+        if instance.role == Role.ADMIN:
+            self._ensure_another_admin(instance)
+        instance.delete()
+
+    def _require_admin(self, workspace_id):
+        if not permissions.can_manage_workspace(self.request.user, workspace_id):
+            raise PermissionDenied("Admin role required on this workspace.")
+
+    def _ensure_another_admin(self, member):
+        others = WorkspaceMember.objects.filter(workspace_id=member.workspace_id, role=Role.ADMIN).exclude(pk=member.pk)
+        if not others.exists():
+            raise ValidationError("A workspace must keep at least one admin.")
+
+
+class CollectionViewSet(viewsets.ModelViewSet):
+    serializer_class = CollectionSerializer
+
+    def get_queryset(self):
+        queryset = permissions.accessible_collections(self.request.user).select_related("workspace", "created_by")
+        return _filter_by_query(queryset, self.request, "workspace", "workspace_id").order_by("name")
+
+    def perform_create(self, serializer):
+        workspace = serializer.validated_data["workspace"]
+        if not permissions.can_edit_workspace_content(self.request.user, workspace.id):
+            raise PermissionDenied("Editor role required on this workspace.")
+        serializer.save(created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        collection = serializer.instance
+        target = serializer.validated_data.get("workspace")
+        if target and target.id != collection.workspace_id:
+            raise ValidationError({"workspace": "Moving a collection to another workspace is not supported yet."})
+        self._require_manage(collection)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_manage(instance)
+        instance.delete()
+
+    def _require_manage(self, collection):
+        if not permissions.can_manage_collection(self.request.user, collection):
+            raise PermissionDenied("Admin role required on this collection.")
+
+
+class CollectionMemberViewSet(viewsets.ModelViewSet):
+    serializer_class = CollectionMemberSerializer
+
+    def get_queryset(self):
+        reachable = permissions.accessible_collections(self.request.user)
+        queryset = CollectionMember.objects.filter(collection__in=reachable).select_related("user", "collection")
+        return _filter_by_query(queryset, self.request, "collection", "collection_id")
+
+    def perform_create(self, serializer):
+        self._require_manage(serializer.validated_data["collection"])
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._require_manage(serializer.instance.collection)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_manage(instance.collection)
+        instance.delete()
+
+    def _require_manage(self, collection):
+        if not permissions.can_manage_collection(self.request.user, collection):
+            raise PermissionDenied("Admin role required on this collection.")
+
+
+class CollectionScopedViewSet(viewsets.ModelViewSet):
+    """Base for resources that belong to a collection (folders and requests)."""
+
+    model = None
+
+    def get_queryset(self):
+        reachable = permissions.accessible_collections(self.request.user)
+        queryset = self.model.objects.filter(collection__in=reachable)
+        return _filter_by_query(queryset, self.request, "collection", "collection_id")
+
+    def extra_save_kwargs(self):
+        return {}
+
+    def perform_create(self, serializer):
+        self._require_edit(serializer.validated_data["collection"])
+        serializer.save(**self.extra_save_kwargs())
+
+    def perform_update(self, serializer):
+        self._require_edit(serializer.instance.collection)
+        target = serializer.validated_data.get("collection")
+        if target and target.id != serializer.instance.collection_id:
+            self._require_edit(target)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_edit(instance.collection)
+        instance.delete()
+
+    def _require_edit(self, collection):
+        if not permissions.can_edit_collection(self.request.user, collection):
+            raise PermissionDenied("Editor role required on this collection.")
+
+
+class FolderViewSet(CollectionScopedViewSet):
+    model = Folder
+    serializer_class = FolderSerializer
+
+
+class ApiRequestViewSet(CollectionScopedViewSet):
+    model = ApiRequest
+    serializer_class = ApiRequestSerializer
+
+    def extra_save_kwargs(self):
+        return {"created_by": self.request.user}
+
+
+class EnvironmentViewSet(viewsets.ModelViewSet):
+    serializer_class = EnvironmentSerializer
+
+    def get_queryset(self):
+        visible = permissions.visible_workspaces(self.request.user)
+        queryset = Environment.objects.filter(workspace__in=visible)
+        return _filter_by_query(queryset, self.request, "workspace", "workspace_id").order_by("name")
+
+    def perform_create(self, serializer):
+        self._require_edit(serializer.validated_data["workspace"].id)
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._require_edit(serializer.instance.workspace_id)
+        target = serializer.validated_data.get("workspace")
+        if target and target.id != serializer.instance.workspace_id:
+            raise ValidationError({"workspace": "Moving an environment to another workspace is not supported."})
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_edit(instance.workspace_id)
+        instance.delete()
+
+    def _require_edit(self, workspace_id):
+        if not permissions.can_edit_workspace_content(self.request.user, workspace_id):
+            raise PermissionDenied("Editor role required on this workspace.")
+
+
+class VariableViewSet(viewsets.ModelViewSet):
+    serializer_class = VariableSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        queryset = Variable.objects.filter(
+            Q(environment__workspace__in=permissions.visible_workspaces(user))
+            | Q(collection__in=permissions.accessible_collections(user))
+        )
+        queryset = _filter_by_query(queryset, self.request, "environment", "environment_id")
+        return _filter_by_query(queryset, self.request, "collection", "collection_id")
+
+    def _require_edit_scope(self, environment=None, collection=None):
+        user = self.request.user
+        if environment is not None:
+            allowed = permissions.can_edit_workspace_content(user, environment.workspace_id)
+        else:
+            allowed = permissions.can_edit_collection(user, collection)
+        if not allowed:
+            raise PermissionDenied("Editor role required for this variable's scope.")
+
+    def perform_create(self, serializer):
+        self._require_edit_scope(
+            environment=serializer.validated_data.get("environment"),
+            collection=serializer.validated_data.get("collection"),
+        )
+        serializer.save()
+
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        self._require_edit_scope(environment=instance.environment, collection=instance.collection)
+        new_env = serializer.validated_data.get("environment")
+        new_col = serializer.validated_data.get("collection")
+        if new_env or new_col:
+            self._require_edit_scope(environment=new_env, collection=new_col)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_edit_scope(environment=instance.environment, collection=instance.collection)
+        instance.delete()

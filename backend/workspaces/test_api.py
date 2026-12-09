@@ -1,0 +1,241 @@
+from django.contrib.auth import get_user_model
+from rest_framework.test import APITestCase
+
+from .models import Collection, CollectionMember, Environment, Folder, Role, Variable, Workspace, WorkspaceMember
+
+User = get_user_model()
+
+
+def as_user(username, groups=""):
+    """Headers as Caddy would send them after Authelia's forward-auth."""
+    return {"Remote-User": username, "Remote-Groups": groups, "Remote-Email": f"{username}@example.com"}
+
+
+class ApiTestBase(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user("owner", password="x" * 12)
+        self.editor = User.objects.create_user("editor", password="x" * 12)
+        self.viewer = User.objects.create_user("viewer", password="x" * 12)
+        self.guest = User.objects.create_user("guest", password="x" * 12)
+        self.outsider = User.objects.create_user("outsider", password="x" * 12)
+
+        self.workspace = Workspace.objects.create(name="Payments", created_by=self.owner)
+        WorkspaceMember.objects.create(workspace=self.workspace, user=self.owner, role=Role.ADMIN)
+        WorkspaceMember.objects.create(workspace=self.workspace, user=self.editor, role=Role.EDITOR)
+        WorkspaceMember.objects.create(workspace=self.workspace, user=self.viewer, role=Role.VIEWER)
+
+        self.collection = Collection.objects.create(workspace=self.workspace, name="Gateway", created_by=self.owner)
+        self.other_collection = Collection.objects.create(workspace=self.workspace, name="Ledger")
+        CollectionMember.objects.create(collection=self.collection, user=self.guest, role=Role.VIEWER)
+
+    def get(self, url, user):
+        return self.client.get(url, headers=as_user(user.username))
+
+    def post(self, url, user, data):
+        return self.client.post(url, data, format="json", headers=as_user(user.username))
+
+    def patch(self, url, user, data):
+        return self.client.patch(url, data, format="json", headers=as_user(user.username))
+
+    def delete(self, url, user):
+        return self.client.delete(url, headers=as_user(user.username))
+
+
+class AuthTests(ApiTestBase):
+    def test_request_without_identity_is_rejected(self):
+        response = self.client.get("/api/workspaces/")
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_header_auth_creates_user_and_sets_admin_flag(self):
+        response = self.client.get(
+            "/api/me/", headers=as_user("newcomer", groups="fiberline-admins,fiberline-editors")
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["username"], "newcomer")
+        self.assertTrue(data["is_admin"])
+        self.assertTrue(User.objects.get(username="newcomer").is_staff)
+
+    def test_disabled_account_is_rejected(self):
+        self.owner.is_active = False
+        self.owner.save()
+        response = self.get("/api/workspaces/", self.owner)
+        self.assertEqual(response.status_code, 401)
+
+
+class WorkspaceTests(ApiTestBase):
+    def test_creator_becomes_admin(self):
+        response = self.post("/api/workspaces/", self.outsider, {"name": "Mine"})
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["role"], "admin")
+
+    def test_outsider_cannot_see_workspace(self):
+        self.assertEqual(self.get(f"/api/workspaces/{self.workspace.id}/", self.outsider).status_code, 404)
+        names = [w["name"] for w in self.get("/api/workspaces/", self.outsider).json()]
+        self.assertNotIn("Payments", names)
+
+    def test_editor_cannot_rename_workspace(self):
+        response = self.patch(f"/api/workspaces/{self.workspace.id}/", self.editor, {"name": "Hacked"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_can_rename_workspace(self):
+        response = self.patch(f"/api/workspaces/{self.workspace.id}/", self.owner, {"name": "Payments v2"})
+        self.assertEqual(response.status_code, 200)
+
+    def test_last_admin_cannot_be_demoted(self):
+        membership = WorkspaceMember.objects.get(workspace=self.workspace, user=self.owner)
+        response = self.patch(f"/api/workspace-members/{membership.id}/", self.owner, {"role": "viewer"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_admin_can_add_member_and_duplicate_is_rejected(self):
+        url = "/api/workspace-members/"
+        ok = self.post(url, self.owner, {"workspace": self.workspace.id, "username": "outsider", "role": "viewer"})
+        self.assertEqual(ok.status_code, 201)
+        dup = self.post(url, self.owner, {"workspace": self.workspace.id, "username": "outsider", "role": "editor"})
+        self.assertEqual(dup.status_code, 400)
+
+
+class CollectionTests(ApiTestBase):
+    def test_editor_creates_collection_viewer_cannot(self):
+        url = "/api/collections/"
+        self.assertEqual(
+            self.post(url, self.editor, {"workspace": self.workspace.id, "name": "New"}).status_code, 201
+        )
+        self.assertEqual(
+            self.post(url, self.viewer, {"workspace": self.workspace.id, "name": "Nope"}).status_code, 403
+        )
+
+    def test_guest_sees_only_shared_collection(self):
+        names = [c["name"] for c in self.get("/api/collections/", self.guest).json()]
+        self.assertEqual(names, ["Gateway"])
+        self.assertEqual(self.get(f"/api/collections/{self.other_collection.id}/", self.guest).status_code, 404)
+
+    def test_guest_share_does_not_reveal_workspace(self):
+        self.assertEqual(self.get(f"/api/workspaces/{self.workspace.id}/", self.guest).status_code, 404)
+
+    def test_viewer_cannot_rename_collection(self):
+        response = self.patch(f"/api/collections/{self.collection.id}/", self.viewer, {"name": "X"})
+        self.assertEqual(response.status_code, 403)
+
+    def test_collection_share_admin_can_manage_and_share(self):
+        CollectionMember.objects.filter(collection=self.collection, user=self.guest).update(role=Role.ADMIN)
+        response = self.post(
+            "/api/collection-members/",
+            self.guest,
+            {"collection": self.collection.id, "username": "outsider", "role": "viewer"},
+        )
+        self.assertEqual(response.status_code, 201)
+
+
+class RequestAndFolderTests(ApiTestBase):
+    def setUp(self):
+        super().setUp()
+        self.folder = Folder.objects.create(collection=self.collection, name="Orders")
+        self.other_folder = Folder.objects.create(collection=self.other_collection, name="Other")
+
+    def test_all_methods_and_body_types_are_accepted(self):
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]:
+            response = self.post(
+                "/api/requests/",
+                self.editor,
+                {
+                    "collection": self.collection.id,
+                    "name": f"{method} test",
+                    "method": method,
+                    "url": "https://api.example.com/x",
+                    "params": [{"key": "page", "value": "1", "enabled": True}],
+                    "headers": [{"key": "Accept", "value": "application/json"}],
+                    "body_type": "raw",
+                    "body_raw": "{}",
+                },
+            )
+            self.assertEqual(response.status_code, 201, response.content)
+
+    def test_invalid_method_is_rejected(self):
+        response = self.post(
+            "/api/requests/",
+            self.editor,
+            {"collection": self.collection.id, "name": "x", "method": "FETCH", "url": "https://a"},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_folder_must_belong_to_same_collection(self):
+        response = self.post(
+            "/api/requests/",
+            self.editor,
+            {
+                "collection": self.collection.id,
+                "folder": self.other_folder.id,
+                "name": "x",
+                "method": "GET",
+                "url": "https://a",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_malformed_params_are_rejected(self):
+        response = self.post(
+            "/api/requests/",
+            self.editor,
+            {"collection": self.collection.id, "name": "x", "url": "https://a", "params": "page=1"},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_viewer_can_read_but_not_write(self):
+        self.assertEqual(self.get("/api/folders/", self.viewer).status_code, 200)
+        response = self.post(
+            "/api/folders/", self.viewer, {"collection": self.collection.id, "name": "Nope"}
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_outsider_cannot_list_requests_of_collection(self):
+        self.assertEqual(self.get("/api/folders/", self.outsider).json(), [])
+
+
+class EnvironmentAndVariableTests(ApiTestBase):
+    def setUp(self):
+        super().setUp()
+        self.env = Environment.objects.create(workspace=self.workspace, name="staging")
+
+    def test_environment_names_are_unique_per_workspace(self):
+        response = self.post(
+            "/api/environments/", self.editor, {"workspace": self.workspace.id, "name": "staging"}
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_variable_needs_exactly_one_scope(self):
+        both = self.post(
+            "/api/variables/",
+            self.editor,
+            {"environment": self.env.id, "collection": self.collection.id, "key": "base", "value": "x"},
+        )
+        self.assertEqual(both.status_code, 400)
+        neither = self.post("/api/variables/", self.editor, {"key": "base", "value": "x"})
+        self.assertEqual(neither.status_code, 400)
+
+    def test_secret_variable_is_masked_and_keeps_value_on_mask_resubmit(self):
+        created = self.post(
+            "/api/variables/",
+            self.editor,
+            {"environment": self.env.id, "key": "token", "value": "s3cret", "is_secret": True},
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["value"], "********")
+
+        var_id = created.json()["id"]
+        self.patch(f"/api/variables/{var_id}/", self.editor, {"value": "********"})
+        self.assertEqual(Variable.objects.get(pk=var_id).value, "s3cret")
+
+    def test_viewer_cannot_change_environment_variables(self):
+        response = self.post(
+            "/api/variables/",
+            self.viewer,
+            {"environment": self.env.id, "key": "base", "value": "x"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_guest_sees_collection_variables_only(self):
+        Variable.objects.create(collection=self.collection, key="host", value="a")
+        Variable.objects.create(collection=self.other_collection, key="host", value="b")
+        values = [v["value"] for v in self.get("/api/variables/", self.guest).json()]
+        self.assertEqual(values, ["a"])

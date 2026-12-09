@@ -5,7 +5,9 @@ Effective role on a collection = the higher of:
   - the user's direct role on the collection (CollectionMember).
 """
 
-from .models import Collection, CollectionMember, Role, WorkspaceMember
+from django.db.models import Q
+
+from .models import Collection, CollectionMember, Role, Workspace, WorkspaceMember
 
 ROLE_RANK = {Role.VIEWER: 1, Role.EDITOR: 2, Role.ADMIN: 3}
 
@@ -40,6 +42,18 @@ def collection_role(user, collection: Collection) -> Role | None:
 
 def has_at_least(role: Role | None, minimum: Role) -> bool:
     return role is not None and ROLE_RANK[role] >= ROLE_RANK[minimum]
+
+
+def visible_workspaces(user):
+    """Workspaces the user is a member of. Collection-only shares do not reveal the workspace."""
+    return Workspace.objects.filter(members__user=user).distinct()
+
+
+def accessible_collections(user):
+    """Collections reachable through workspace membership or a direct share."""
+    return Collection.objects.filter(
+        Q(workspace__members__user=user) | Q(members__user=user)
+    ).distinct()
 
 
 def can_view_workspace(user, workspace_id: int) -> bool:

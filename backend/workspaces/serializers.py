@@ -1,0 +1,199 @@
+from django.contrib.auth import get_user_model
+from rest_framework import serializers
+
+from . import permissions
+from .models import (
+    ApiRequest,
+    Collection,
+    CollectionMember,
+    Environment,
+    Folder,
+    Variable,
+    Workspace,
+    WorkspaceMember,
+)
+
+User = get_user_model()
+SECRET_MASK = "********"
+KV_FIELDS = ("key", "value", "enabled")
+
+
+def _effective_role(role):
+    return role.value if role else None
+
+
+class WorkspaceSerializer(serializers.ModelSerializer):
+    role = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Workspace
+        fields = ["id", "name", "role", "created_at", "updated_at"]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def get_role(self, obj):
+        return _effective_role(permissions.workspace_role(self.context["request"].user, obj.id))
+
+
+class WorkspaceMemberSerializer(serializers.ModelSerializer):
+    username = serializers.SlugRelatedField(slug_field="username", source="user", queryset=User.objects.all())
+
+    class Meta:
+        model = WorkspaceMember
+        fields = ["id", "workspace", "username", "role"]
+
+    def validate(self, attrs):
+        workspace = attrs.get("workspace", getattr(self.instance, "workspace", None))
+        user = attrs.get("user", getattr(self.instance, "user", None))
+        clash = WorkspaceMember.objects.filter(workspace=workspace, user=user)
+        if self.instance:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError("This user is already a member of the workspace.")
+        return attrs
+
+
+class CollectionSerializer(serializers.ModelSerializer):
+    role = serializers.SerializerMethodField()
+    created_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Collection
+        fields = ["id", "workspace", "name", "description", "role", "created_by", "created_at", "updated_at"]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def get_role(self, obj):
+        return _effective_role(permissions.collection_role(self.context["request"].user, obj))
+
+    def get_created_by(self, obj):
+        return obj.created_by.username if obj.created_by else None
+
+
+class CollectionMemberSerializer(serializers.ModelSerializer):
+    username = serializers.SlugRelatedField(slug_field="username", source="user", queryset=User.objects.all())
+
+    class Meta:
+        model = CollectionMember
+        fields = ["id", "collection", "username", "role"]
+
+    def validate(self, attrs):
+        collection = attrs.get("collection", getattr(self.instance, "collection", None))
+        user = attrs.get("user", getattr(self.instance, "user", None))
+        clash = CollectionMember.objects.filter(collection=collection, user=user)
+        if self.instance:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError("This user already has a share on the collection.")
+        return attrs
+
+
+class FolderSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Folder
+        fields = ["id", "collection", "parent", "name", "position"]
+
+    def validate(self, attrs):
+        collection = attrs.get("collection", getattr(self.instance, "collection", None))
+        parent = attrs.get("parent")
+        if parent and parent.collection_id != collection.id:
+            raise serializers.ValidationError({"parent": "Parent folder belongs to another collection."})
+        return attrs
+
+
+def _validate_kv_list(value, field_name):
+    if not isinstance(value, list):
+        raise serializers.ValidationError(f"{field_name} must be a list.")
+    for row in value:
+        if not isinstance(row, dict) or not {"key", "value"} <= row.keys():
+            raise serializers.ValidationError(f"Each {field_name} row needs 'key' and 'value'.")
+        unknown = set(row) - set(KV_FIELDS)
+        if unknown:
+            raise serializers.ValidationError(f"Unknown fields in {field_name}: {', '.join(sorted(unknown))}.")
+    return value
+
+
+class ApiRequestSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ApiRequest
+        fields = [
+            "id",
+            "collection",
+            "folder",
+            "name",
+            "method",
+            "url",
+            "params",
+            "headers",
+            "body_type",
+            "body_raw",
+            "body_fields",
+            "auth_type",
+            "auth_config",
+            "position",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def validate_params(self, value):
+        return _validate_kv_list(value, "params")
+
+    def validate_headers(self, value):
+        return _validate_kv_list(value, "headers")
+
+    def validate_body_fields(self, value):
+        return _validate_kv_list(value, "body_fields")
+
+    def validate(self, attrs):
+        collection = attrs.get("collection", getattr(self.instance, "collection", None))
+        folder = attrs.get("folder", getattr(self.instance, "folder", None))
+        if folder and folder.collection_id != collection.id:
+            raise serializers.ValidationError({"folder": "Folder belongs to another collection."})
+        return attrs
+
+
+class EnvironmentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Environment
+        fields = ["id", "workspace", "name", "created_at", "updated_at"]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def validate(self, attrs):
+        workspace = attrs.get("workspace", getattr(self.instance, "workspace", None))
+        name = attrs.get("name", getattr(self.instance, "name", None))
+        clash = Environment.objects.filter(workspace=workspace, name=name)
+        if self.instance:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError({"name": "An environment with this name already exists."})
+        return attrs
+
+
+class VariableSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Variable
+        fields = ["id", "environment", "collection", "key", "value", "is_secret"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.is_secret and data.get("value"):
+            data["value"] = SECRET_MASK
+        return data
+
+    def validate(self, attrs):
+        environment = attrs.get("environment", getattr(self.instance, "environment", None))
+        collection = attrs.get("collection", getattr(self.instance, "collection", None))
+        if bool(environment) == bool(collection):
+            raise serializers.ValidationError("Set exactly one of 'environment' or 'collection'.")
+
+        key = attrs.get("key", getattr(self.instance, "key", None))
+        clash = Variable.objects.filter(key=key)
+        clash = clash.filter(environment=environment) if environment else clash.filter(collection=collection)
+        if self.instance:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError({"key": "A variable with this key already exists in this scope."})
+
+        # Editing a secret without changing it: keep the stored value rather than saving the mask.
+        if self.instance and attrs.get("value") == SECRET_MASK and self.instance.is_secret:
+            attrs.pop("value")
+        return attrs
