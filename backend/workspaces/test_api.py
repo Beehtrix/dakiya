@@ -213,14 +213,15 @@ class EnvironmentAndVariableTests(ApiTestBase):
         neither = self.post("/api/variables/", self.editor, {"key": "base", "value": "x"})
         self.assertEqual(neither.status_code, 400)
 
-    def test_secret_variable_is_masked_and_keeps_value_on_mask_resubmit(self):
+    def test_secret_value_is_returned_for_sending_and_mask_resubmit_keeps_it(self):
+        # Readers receive the value so the desktop app can send requests. The UI masks it on screen.
         created = self.post(
             "/api/variables/",
             self.editor,
             {"environment": self.env.id, "key": "token", "value": "s3cret", "is_secret": True},
         )
         self.assertEqual(created.status_code, 201)
-        self.assertEqual(created.json()["value"], "********")
+        self.assertEqual(created.json()["value"], "s3cret")
 
         var_id = created.json()["id"]
         self.patch(f"/api/variables/{var_id}/", self.editor, {"value": "********"})
