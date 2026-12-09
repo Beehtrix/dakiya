@@ -120,8 +120,19 @@ class CollectionTests(ApiTestBase):
         self.assertEqual(names, ["Gateway"])
         self.assertEqual(self.get(f"/api/collections/{self.other_collection.id}/", self.guest).status_code, 404)
 
-    def test_guest_share_does_not_reveal_workspace(self):
-        self.assertEqual(self.get(f"/api/workspaces/{self.workspace.id}/", self.guest).status_code, 404)
+    def test_guest_sees_workspace_name_but_not_its_members_or_environments(self):
+        listed = {w["id"]: w for w in self.get("/api/workspaces/", self.guest).json()}
+        self.assertEqual(listed[self.workspace.id]["shared_only"], True)
+        self.assertIsNone(listed[self.workspace.id]["role"])
+        self.assertEqual(self.get(f"/api/workspaces/{self.workspace.id}/access/", self.guest).status_code, 404)
+        self.assertEqual(self.get(f"/api/workspace-members/?workspace={self.workspace.id}", self.guest).json(), [])
+        self.assertEqual(self.get(f"/api/environments/?workspace={self.workspace.id}", self.guest).json(), [])
+        self.assertEqual(self.patch(f"/api/workspaces/{self.workspace.id}/", self.guest, {"name": "X"}).status_code, 403)
+        self.assertEqual(
+            self.post("/api/collections/", self.guest, {"workspace": self.workspace.id, "name": "X"}).status_code, 403
+        )
+        self.assertEqual(self.get("/api/workspaces/", self.outsider).json(), [])
+        self.assertFalse(self.get("/api/workspaces/", self.viewer).json()[0]["shared_only"])
 
     def test_viewer_cannot_rename_collection(self):
         response = self.patch(f"/api/collections/{self.collection.id}/", self.viewer, {"name": "X"})
@@ -160,6 +171,32 @@ class RequestAndFolderTests(ApiTestBase):
                 },
             )
             self.assertEqual(response.status_code, 201, response.content)
+
+    def test_form_data_file_rows(self):
+        def create(fields):
+            return self.post(
+                "/api/requests/",
+                self.editor,
+                {"collection": self.collection.id, "name": "Upload", "url": "https://x", "body_type": "form-data",
+                 "body_fields": fields},
+            )
+
+        ok = create([
+            {"key": "note", "value": "hi", "enabled": True, "type": "text"},
+            {"key": "file", "value": "", "enabled": True, "type": "file", "src": "C:\\data\\a.png"},
+        ])
+        self.assertEqual(ok.status_code, 201, ok.content)
+        self.assertEqual(ok.json()["body_fields"][1]["src"], "C:\\data\\a.png")
+        self.assertEqual(create([{"key": "f", "value": "", "type": "folder"}]).status_code, 400)
+        self.assertEqual(create([{"key": "f", "value": "", "type": "text", "src": "C:\\a"}]).status_code, 400)
+        self.assertEqual(create([{"key": "f", "value": "", "type": "file", "src": "x" * 1025}]).status_code, 400)
+        response = self.post(
+            "/api/requests/",
+            self.editor,
+            {"collection": self.collection.id, "name": "H", "url": "https://x",
+             "headers": [{"key": "a", "value": "b", "type": "file"}]},
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_new_request_with_blank_url_is_accepted(self):
         response = self.post(

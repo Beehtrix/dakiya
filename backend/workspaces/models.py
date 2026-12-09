@@ -2,6 +2,8 @@ from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
+from .fields import EncryptedJSONField, EncryptedTextField
+
 
 class Role(models.TextChoices):
     VIEWER = "viewer", "Viewer"
@@ -142,8 +144,8 @@ class ApiRequest(TimestampedModel):
     # Rows for form-data and x-www-form-urlencoded bodies, same shape as params.
     body_fields = models.JSONField(default=list, blank=True)
     auth_type = models.CharField(max_length=16, choices=AuthType.choices, default=AuthType.NONE)
-    # TODO: encrypt secret values at rest before this field holds real credentials.
-    auth_config = models.JSONField(default=dict, blank=True)
+    # Credentials: encrypted at rest (config/encryption.py).
+    auth_config = EncryptedJSONField(default=dict, blank=True)
     position = models.PositiveIntegerField(default=0)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -184,8 +186,9 @@ class Variable(TimestampedModel):
         Collection, on_delete=models.CASCADE, null=True, blank=True, related_name="variables"
     )
     key = models.CharField(max_length=255)
-    value = models.TextField(blank=True)
-    # TODO: encrypt values where is_secret is true.
+    # Every value is encrypted at rest, not only secret ones, so marking a variable secret later
+    # never leaves a plain copy behind. is_secret controls who may read it.
+    value = EncryptedTextField(blank=True)
     is_secret = models.BooleanField(default=False)
 
     class Meta:
@@ -239,3 +242,15 @@ class SavedResponse(TimestampedModel):
 
     def __str__(self) -> str:
         return self.name
+
+
+class WorkspacePresence(models.Model):
+    """Who has a workspace open right now. The desktop app sends a heartbeat every 30 seconds;
+    a row older than PRESENCE_TTL counts as offline. Old rows are pruned on each heartbeat."""
+
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="presence")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    seen_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["workspace", "user"], name="one_presence_per_user")]

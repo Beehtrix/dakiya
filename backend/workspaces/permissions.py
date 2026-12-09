@@ -49,6 +49,13 @@ def visible_workspaces(user):
     return Workspace.objects.filter(members__user=user).distinct()
 
 
+def listed_workspaces(user):
+    """Workspaces shown in the user's workspace list: those they are a member of, and those
+    holding a collection shared with them directly. The second kind only reveals the
+    workspace's name and the shared collections; members and environments stay hidden."""
+    return Workspace.objects.filter(Q(members__user=user) | Q(collections__members__user=user)).distinct()
+
+
 def accessible_collections(user):
     """Collections reachable through workspace membership or a direct share."""
     return Collection.objects.filter(

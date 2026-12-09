@@ -1,5 +1,11 @@
+import logging
+
+from django.contrib.auth import get_user_model
+from ldap3.core.exceptions import LDAPException
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
+
+from .directory import DirectoryError, get_directory
 
 from .authentication import ADMIN_GROUP
 
@@ -18,3 +24,25 @@ def me(request):
             "is_admin": ADMIN_GROUP in groups,
         }
     )
+
+
+log = logging.getLogger(__name__)
+
+
+@api_view(["GET"])
+def people(request):
+    """Everyone in the organisation who can sign in, for the Share dialog. Names only."""
+    try:
+        users = [
+            {"username": u.username, "display_name": u.display_name}
+            for u in get_directory().list_users()
+            if u.active
+        ]
+    except (DirectoryError, LDAPException):
+        # Directory down: people who have signed in before can still be shared with.
+        log.warning("Directory unavailable; listing local users for sharing", exc_info=True)
+        users = [
+            {"username": u.username, "display_name": u.get_full_name() or u.username}
+            for u in get_user_model().objects.filter(is_active=True).order_by("username")
+        ]
+    return Response(sorted(users, key=lambda u: u["display_name"].lower()))

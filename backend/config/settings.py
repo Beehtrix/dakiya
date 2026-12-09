@@ -131,3 +131,12 @@ LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "dc=fiberline,dc=local")
 LDAP_BIND_DN = os.environ.get("LDAP_BIND_DN", "")
 LDAP_BIND_PASSWORD = os.environ.get("LDAP_BIND_PASSWORD", "")
 FIBERLINE_DIRECTORY_CLASS = os.environ.get("FIBERLINE_DIRECTORY_CLASS", "accounts.directory.LdapDirectory")
+
+# Encryption at rest for variable values and request credentials (config/encryption.py).
+# Back this key up apart from database backups: without it the secrets cannot be read.
+FIBERLINE_ENCRYPTION_KEY = os.environ.get("FIBERLINE_ENCRYPTION_KEY", "")
+FIBERLINE_ENCRYPTION_OLD_KEYS = env_list("FIBERLINE_ENCRYPTION_OLD_KEYS")
+if not FIBERLINE_ENCRYPTION_KEY:
+    if not DEBUG:
+        raise RuntimeError("FIBERLINE_ENCRYPTION_KEY must be set when DJANGO_DEBUG is off.")
+    FIBERLINE_ENCRYPTION_KEY = "insecure-dev-encryption-key-do-not-use-in-production"

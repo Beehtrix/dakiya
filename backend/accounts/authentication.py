@@ -35,6 +35,11 @@ class AutheliaHeaderAuthentication(authentication.BaseAuthentication):
         if email and user.email != email:
             user.email = email
             changed.append("email")
+        name = request.headers.get("Remote-Name", "").strip()[:150]
+        if name and user.first_name != name:
+            # Display name from the directory, shown to others (for example in presence).
+            user.first_name = name
+            changed.append("first_name")
         is_admin = ADMIN_GROUP in groups
         if user.is_staff != is_admin:
             user.is_staff = is_admin

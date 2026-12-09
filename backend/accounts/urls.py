@@ -1,11 +1,12 @@
 from django.urls import path, re_path
 
-from . import admin_api
+from . import admin_api, views
 
 # Same pattern the API accepts for new usernames; older directory names may also use capitals.
 USERNAME = r"(?P<username>[A-Za-z0-9._-]{1,64})"
 
 urlpatterns = [
+    path("people/", views.people, name="people"),
     path("me/password/", admin_api.ChangeOwnPasswordView.as_view(), name="me-password"),
     path("admin/users/", admin_api.UserListView.as_view(), name="admin-users"),
     re_path(rf"^admin/users/{USERNAME}/$", admin_api.UserDetailView.as_view(), name="admin-user"),

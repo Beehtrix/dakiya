@@ -1,9 +1,11 @@
 from django.db import transaction
 from django.db.models import Q
 from rest_framework import viewsets
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
-from . import permissions
+from . import permissions, presence, sharing
 from .models import (
     ApiRequest,
     Collection,
@@ -39,7 +41,7 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
     serializer_class = WorkspaceSerializer
 
     def get_queryset(self):
-        return permissions.visible_workspaces(self.request.user).order_by("name")
+        return permissions.listed_workspaces(self.request.user).order_by("name")
 
     @transaction.atomic
     def perform_create(self, serializer):
@@ -58,6 +60,35 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
     def _require_admin(self, workspace):
         if not permissions.can_manage_workspace(self.request.user, workspace.id):
             raise PermissionDenied("Admin role required on this workspace.")
+
+    @action(detail=True, methods=["get", "post"])
+    def access(self, request, pk=None):
+        """Who has access; POST shares with several people at once (see sharing.py)."""
+        workspace = self.get_object()
+        if permissions.workspace_role(request.user, workspace.id) is None:
+            # Listed only through a shared collection: the member list stays private.
+            raise NotFound()
+        if request.method == "POST":
+            sharing.apply_share(
+                request,
+                member_model=WorkspaceMember,
+                parent_field="workspace",
+                parent=workspace,
+                actor_role=permissions.workspace_role(request.user, workspace.id),
+                label=f"workspace {workspace.name}",
+            )
+        return Response(sharing.workspace_access(workspace))
+
+    @action(detail=True, methods=["get", "post", "delete"])
+    def presence(self, request, pk=None):
+        """Heartbeat and who else is online (see presence.py)."""
+        workspace = self.get_object()
+        if request.method == "DELETE":
+            presence.leave(request.user, workspace)
+            return Response(status=204)
+        if request.method == "POST":
+            presence.beat(request.user, workspace)
+        return Response(presence.online(request.user, workspace))
 
 
 class WorkspaceMemberViewSet(viewsets.ModelViewSet):
@@ -126,6 +157,21 @@ class CollectionViewSet(viewsets.ModelViewSet):
     def _require_manage(self, collection):
         if not permissions.can_manage_collection(self.request.user, collection):
             raise PermissionDenied("Admin role required on this collection.")
+
+    @action(detail=True, methods=["get", "post"])
+    def access(self, request, pk=None):
+        """Who has access, direct or through the workspace; POST shares (see sharing.py)."""
+        collection = self.get_object()
+        if request.method == "POST":
+            sharing.apply_share(
+                request,
+                member_model=CollectionMember,
+                parent_field="collection",
+                parent=collection,
+                actor_role=permissions.collection_role(request.user, collection),
+                label=f"collection {collection.name}",
+            )
+        return Response(sharing.collection_access(collection))
 
 
 class CollectionMemberViewSet(viewsets.ModelViewSet):

@@ -17,6 +17,8 @@ from .models import (
 User = get_user_model()
 SECRET_MASK = "********"
 KV_FIELDS = ("key", "value", "enabled")
+FILE_ROW_FIELDS = ("type", "src")
+MAX_FILE_PATH = 1024
 
 
 def _effective_role(role):
@@ -25,14 +27,19 @@ def _effective_role(role):
 
 class WorkspaceSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
+    shared_only = serializers.SerializerMethodField()
 
     class Meta:
         model = Workspace
-        fields = ["id", "name", "role", "created_at", "updated_at"]
+        fields = ["id", "name", "role", "shared_only", "created_at", "updated_at"]
         read_only_fields = ["created_at", "updated_at"]
 
     def get_role(self, obj):
         return _effective_role(permissions.workspace_role(self.context["request"].user, obj.id))
+
+    def get_shared_only(self, obj):
+        """Not a member: only some of its collections are shared with the user."""
+        return permissions.workspace_role(self.context["request"].user, obj.id) is None
 
 
 class WorkspaceMemberSerializer(serializers.ModelSerializer):
@@ -115,10 +122,26 @@ def _validate_kv_list(value, field_name):
     for row in value:
         if not isinstance(row, dict) or not {"key", "value"} <= row.keys():
             raise serializers.ValidationError(f"Each {field_name} row needs 'key' and 'value'.")
-        unknown = set(row) - set(KV_FIELDS)
+        allowed = set(KV_FIELDS) | (set(FILE_ROW_FIELDS) if field_name == "body_fields" else set())
+        unknown = set(row) - allowed
         if unknown:
             raise serializers.ValidationError(f"Unknown fields in {field_name}: {', '.join(sorted(unknown))}.")
+        if field_name == "body_fields":
+            _validate_file_row(row)
     return value
+
+
+def _validate_file_row(row):
+    """Form-data rows may be files. src is the file's path on the computer that chose it;
+    the desktop app only reads files the user picked there."""
+    kind = row.get("type", "text")
+    if kind not in ("text", "file"):
+        raise serializers.ValidationError("Form-data row type must be 'text' or 'file'.")
+    src = row.get("src", "")
+    if not isinstance(src, str) or len(src) > MAX_FILE_PATH:
+        raise serializers.ValidationError(f"File path must be text of at most {MAX_FILE_PATH} characters.")
+    if src and kind != "file":
+        raise serializers.ValidationError("Only file rows can have a file path.")
 
 
 class ApiRequestSerializer(serializers.ModelSerializer):
