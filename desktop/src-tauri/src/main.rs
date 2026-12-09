@@ -1,7 +1,7 @@
 // Hide the extra console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,7 @@ use reqwest::cookie::{CookieStore, Jar};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 const ALLOWED_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,6 +36,8 @@ struct AppState {
     user: Mutex<Option<String>>,
     /// This copy of the app's slot (see "Remembered sign-in"). Set once the window starts.
     instance: Mutex<Option<Instance>>,
+    /// %LOCALAPPDATA%\com.fiberline.desktop. Holds approved-files.json.
+    data_dir: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -531,6 +534,25 @@ struct SendRequestInput {
     #[serde(default)]
     headers: Vec<KeyValue>,
     body: Option<String>,
+    /// Form-data parts. When present, `body` is ignored.
+    form: Option<Vec<FormPart>>,
+    /// Skip certificate checks. The UI sets it only for hosts the user added as exceptions
+    /// on this computer; it is never part of a saved or shared request.
+    #[serde(default)]
+    ignore_tls: bool,
+}
+
+#[derive(Deserialize)]
+struct FormPart {
+    key: String,
+    #[serde(default)]
+    value: String,
+    /// "text" or "file".
+    #[serde(default)]
+    kind: String,
+    /// File path, for file parts.
+    #[serde(default)]
+    src: String,
 }
 
 /// What actually went out, after defaults were added. Shown in the console.
@@ -564,6 +586,8 @@ struct SendResponse {
     http_version: String,
     remote_addr: Option<String>,
     redirects: Vec<Redirect>,
+    /// Certificate checks were skipped (host exception).
+    tls_unverified: bool,
 }
 
 /// A failed send, with enough detail to debug it: the category, every underlying cause
@@ -679,7 +703,7 @@ fn header_list(headers: &reqwest::header::HeaderMap) -> Vec<KeyValue> {
 /// API under test never leak to Fiberline and the Fiberline session never leaks to other hosts.
 /// Certificates are always checked strictly here, also in development builds.
 #[tauri::command]
-async fn send_request(input: SendRequestInput) -> Result<SendResponse, SendFailure> {
+async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Result<SendResponse, SendFailure> {
     let method = input.method.trim().to_ascii_uppercase();
     if !ALLOWED_METHODS.contains(&method.as_str()) {
         return Err(SendFailure::setup(format!("Unsupported method: {method}")));
@@ -708,15 +732,26 @@ async fn send_request(input: SendRequestInput) -> Result<SendResponse, SendFailu
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .redirect(policy)
+        .danger_accept_invalid_certs(input.ignore_tls)
         .build()
         .map_err(|e| SendFailure::setup(format!("Could not create HTTP client: {e}")))?;
 
     let method = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|e| SendFailure::setup(format!("Invalid method: {e}")))?;
 
+    // Read files before anything is sent, so a missing file stops the request.
+    let form = match input.form {
+        Some(parts) => Some(build_form(&state, parts).await.map_err(SendFailure::setup)?),
+        None => None,
+    };
+
     let mut builder = client.request(method, url);
     let has = |name: &str| input.headers.iter().any(|h| h.key.trim().eq_ignore_ascii_case(name));
     for header in input.headers.iter().filter(|h| !h.key.trim().is_empty()) {
+        // A multipart body sets its own Content-Type with the boundary.
+        if form.is_some() && header.key.trim().eq_ignore_ascii_case("content-type") {
+            continue;
+        }
         builder = builder.header(header.key.trim(), header.value.as_str());
     }
     // Defaults most clients send, unless the request sets its own.
@@ -726,7 +761,9 @@ async fn send_request(input: SendRequestInput) -> Result<SendResponse, SendFailu
     if !has("accept") {
         builder = builder.header(reqwest::header::ACCEPT, "*/*");
     }
-    if let Some(body) = input.body.filter(|b| !b.is_empty()) {
+    if let Some(form) = form {
+        builder = builder.multipart(form);
+    } else if let Some(body) = input.body.filter(|b| !b.is_empty()) {
         builder = builder.body(body);
     }
 
@@ -780,7 +817,140 @@ async fn send_request(input: SendRequestInput) -> Result<SendResponse, SendFailu
         http_version,
         remote_addr,
         redirects: redirects.lock().map(|r| r.clone()).unwrap_or_default(),
+        tls_unverified: input.ignore_tls,
     })
+}
+
+// ---------- Files for form-data ----------
+//
+// A request is shared with the team, and it holds the file path of each form-data file. So that
+// a shared request cannot make this computer upload a file its user never chose (for example a
+// key file), the app only reads files picked in its own file dialog on this computer. Picked
+// paths are kept in approved-files.json in the app's local data folder.
+
+const APPROVED_FILES: &str = "approved-files.json";
+const MAX_APPROVED_FILES: usize = 500;
+/// Total size of the files in one request.
+const MAX_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
+
+#[derive(Serialize)]
+struct PickedFile {
+    path: String,
+    name: String,
+    size: u64,
+}
+
+fn approved_path(state: &AppState) -> Option<PathBuf> {
+    state.data_dir.lock().ok()?.as_ref().map(|d| d.join(APPROVED_FILES))
+}
+
+fn read_approved(state: &AppState) -> Vec<String> {
+    approved_path(state)
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The path as the file system resolves it, so "..\\" or a different spelling cannot match
+/// another file's approval.
+fn canonical(path: &str) -> Option<String> {
+    std::fs::canonicalize(path).ok().map(|p| p.to_string_lossy().into_owned())
+}
+
+fn approve(state: &AppState, path: &str) -> Result<(), String> {
+    let file = approved_path(state).ok_or("The app's data folder is not available.")?;
+    let mut list = read_approved(state);
+    list.retain(|p| p != path);
+    list.push(path.to_string());
+    if list.len() > MAX_APPROVED_FILES {
+        list.drain(..list.len() - MAX_APPROVED_FILES);
+    }
+    let json = serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?;
+    std::fs::write(file, json).map_err(|e| format!("Could not remember the file: {e}"))
+}
+
+/// Opens the system file dialog. The chosen file may then be sent from this computer.
+#[tauri::command]
+async fn pick_file(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<PickedFile>, String> {
+    let chosen = tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_file())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(chosen) = chosen else { return Ok(None) };
+    let path = chosen.into_path().map_err(|e| e.to_string())?;
+    let path = canonical(&path.to_string_lossy()).ok_or("The chosen file cannot be opened.")?;
+    let meta = std::fs::metadata(&path).map_err(|e| format!("The chosen file cannot be opened: {e}"))?;
+    if !meta.is_file() {
+        return Err("Choose a file, not a folder.".into());
+    }
+    approve(&state, &path)?;
+    let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Some(PickedFile { path, name, size: meta.len() }))
+}
+
+fn mime_for(name: &str) -> &'static str {
+    let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "gz" => "application/gzip",
+        "csv" => "text/csv",
+        "txt" | "log" => "text/plain",
+        "html" | "htm" => "text/html",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "mp4" => "video/mp4",
+        "mp3" => "audio/mpeg",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn build_form(state: &AppState, parts: Vec<FormPart>) -> Result<reqwest::multipart::Form, String> {
+    let approved: BTreeSet<String> = read_approved(state).into_iter().collect();
+    let mut form = reqwest::multipart::Form::new();
+    let mut total: u64 = 0;
+    for part in parts.into_iter().filter(|p| !p.key.trim().is_empty()) {
+        let key = part.key.trim().to_string();
+        if part.kind != "file" {
+            form = form.text(key, part.value);
+            continue;
+        }
+        let shown = Path::new(&part.src).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(key.clone());
+        if part.src.trim().is_empty() {
+            return Err(format!("Choose a file for the form field \"{key}\"."));
+        }
+        let path = match canonical(&part.src) {
+            Some(p) if approved.contains(&p) => p,
+            Some(_) => {
+                return Err(format!(
+                    "\"{shown}\" (field \"{key}\") was not chosen on this computer. Choose the file again to send it."
+                ))
+            }
+            None => return Err(format!("File not found for field \"{key}\": {}. Choose it again.", part.src)),
+        };
+        let size = std::fs::metadata(&path).map_err(|e| format!("Cannot read \"{shown}\": {e}"))?.len();
+        total += size;
+        if total > MAX_UPLOAD_BYTES {
+            return Err(format!("Files in one request can be at most {} MB in total.", MAX_UPLOAD_BYTES / 1024 / 1024));
+        }
+        let reading = path.clone();
+        let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(reading))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Cannot read \"{shown}\": {e}"))?;
+        let file_part = reqwest::multipart::Part::bytes(bytes)
+            .file_name(shown.clone())
+            .mime_str(mime_for(&shown))
+            .map_err(|e| e.to_string())?;
+        form = form.part(key, file_part);
+    }
+    Ok(form)
 }
 
 fn main() {
@@ -791,14 +961,17 @@ fn main() {
         auth_base: env_url("FIBERLINE_AUTH_URL", "https://auth.fiberline.localhost"),
         user: Mutex::new(None),
         instance: Mutex::new(None),
+        data_dir: Mutex::new(None),
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(|app| {
             if let Ok(dir) = app.path().app_local_data_dir() {
                 let instance = claim_slot(&dir);
                 let state = app.state::<AppState>();
+                *state.data_dir.lock().expect("data dir lock") = Some(dir.clone());
                 let mut guard = state.instance.lock().expect("instance lock");
                 *guard = instance;
                 drop(guard);
@@ -813,7 +986,8 @@ fn main() {
             use_account,
             forget_remembered,
             api_call,
-            send_request
+            send_request,
+            pick_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fiberline");

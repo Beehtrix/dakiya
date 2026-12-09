@@ -63,6 +63,7 @@
   const ICONS = {
     chevron: "M6 4l4 4-4 4",
     folder: "M1.75 3.25h4.1l1.5 1.5h6.9v8H1.75z",
+    file: "M3.25 1.75h6l3.5 3.5v9H3.25zM9.25 1.75v3.5h3.5",
     folderOpen: "M1.75 12.75v-9.5h4.1l1.5 1.5h5.4v1.75M1.75 12.75l1.9-5.5h10.6l-1.9 5.5z",
     collection: "M2.25 3.25h11.5v3H2.25zM3 6.25v6.5h10v-6.5M6.5 8.75h3",
     saved: "M3.25 1.75h6.5l3 3v9.5h-9.5zM9.75 1.75v3h3M5.5 8.5h5M5.5 11h3.5",
@@ -440,6 +441,23 @@
       auth_config: authConfig(d),
     };
   }
+
+  // Shares made by others show up when this window is focused again (at most every 20 s).
+  let lastShareRefresh = 0;
+  async function refreshShares() {
+    if (!S.me || !S.workspaces || S.sending || Date.now() - lastShareRefresh < 20000) return;
+    lastShareRefresh = Date.now();
+    const list = await api("GET", "/api/workspaces/");
+    S.workspaces = list;
+    if (S.workspace) {
+      const fresh = list.find((w) => w.id === S.workspace.id);
+      if (!fresh) return renderAll();
+      S.workspace = fresh;
+      await refreshCollections();
+    }
+    renderAll();
+  }
+  window.addEventListener("focus", () => refreshShares().catch(() => {}));
 
   async function loadWorkspaces(preferId) {
     S.workspaces = await api("GET", "/api/workspaces/");
@@ -1215,6 +1233,7 @@
         .filter((w) => w.name.toLowerCase().includes(q))
         .map((w) => ({
           label: w.name,
+          shared: !!w.shared_only,
           current: !!S.workspace && w.id === S.workspace.id,
           pick: () => switchWorkspace(w.id),
         }));
@@ -1242,6 +1261,7 @@
                 },
                 o.create ? el("span", { class: "picker-plus" }, "+") : null,
                 el("span", { class: "grow-text" }, o.label),
+                o.shared ? el("span", { class: "share-tag" }, "Shared with you") : null,
                 o.current ? el("span", { class: "picker-check" }, "✓") : null,
               ),
             )
@@ -1920,112 +1940,309 @@
   async function shareCollection(c) {
     await ensureCollection(c.id);
     renderAll();
-    openShare();
+    openShare("collection");
   }
 
-  function openShare() {
+  // One list of everyone in the organisation, with checkboxes. Select people, pick a role,
+  // Give access. Admins can also lower and remove access; editors can add and raise up to editor.
+  function openShare(prefer = "workspace") {
     if (!S.workspace) return toast("Open a workspace first.", "error");
-    const holder = el("div", { class: "dialog-body" });
-    showDialog("Share", holder);
-    holder.append(
-      memberSection("Workspace members", "workspace", S.workspace.id, "/api/workspace-members/", canManageWs()),
-    );
+    if (S.workspace.shared_only && !S.collection) return toast("Open a collection to see who has access.", "error");
+    const scopes = S.workspace.shared_only
+      ? []
+      : [{ key: "workspace", label: "Workspace", name: S.workspace.name, path: `/api/workspaces/${S.workspace.id}/access/`, role: S.workspace.role }];
     if (S.collection) {
-      holder.append(
-        memberSection(
-          `Collection access: ${S.collection.name}`,
-          "collection",
-          S.collection.id,
-          "/api/collection-members/",
-          canManageCol(),
+      scopes.push({ key: "collection", label: "Collection", name: S.collection.name, path: `/api/collections/${S.collection.id}/access/`, role: S.collection.role });
+    }
+    const st = {
+      scope: scopes.find((sc) => sc.key === prefer) || scopes[0],
+      people: null,
+      access: [],
+      selected: new Set(),
+      query: "",
+      filter: "all",
+      role: "viewer",
+      busy: false,
+    };
+
+    const body = el("div", { class: "share-body" });
+    showDialog("Share", body);
+    body.closest(".dialog").classList.add("dialog-share");
+
+    const tabs = el("div", { class: "share-tabs", role: "tablist" });
+    const search = el("input", {
+      class: "kv-input share-search",
+      type: "search",
+      name: `share-search-${Date.now()}`,
+      placeholder: "Search people",
+      autocomplete: "off",
+      autocorrect: "off",
+      autocapitalize: "off",
+      spellcheck: false,
+      "aria-label": "Search people",
+      oninput: (e) => {
+        st.query = e.target.value.trim().toLowerCase();
+        drawList();
+      },
+    });
+    const filter = el(
+      "select",
+      {
+        class: "select share-filter",
+        "aria-label": "Show",
+        onchange: (e) => {
+          st.filter = e.target.value;
+          drawList();
+        },
+      },
+      el("option", { value: "all" }, "Everyone"),
+      el("option", { value: "with" }, "Has access"),
+      el("option", { value: "without" }, "No access"),
+    );
+    const count = el("span", { class: "share-count muted" });
+    const allBox = el("input", { type: "checkbox", class: "kv-check", "aria-label": "Select all shown" });
+    const list = el("div", { class: "share-people", role: "list" }, el("p", { class: "muted share-empty" }, "Loading…"));
+    const note = el("p", { class: "share-note muted" });
+    const footer = el("div", { class: "share-footer" });
+    body.append(
+      tabs,
+      el("div", { class: "share-toolbar" }, search, filter),
+      el("div", { class: "share-head" }, allBox, el("span", {}, "Person"), el("span", {}, "Access"), count),
+      list,
+      note,
+      footer,
+    );
+
+    const canShare = () => EDIT_ROLES.includes(st.scope.role);
+    const isAdmin = () => st.scope.role === "admin";
+    const me = () => (S.me && S.me.username) || "";
+
+    const accessOf = (username) => st.access.find((a) => a.username === username) || null;
+    const hasAccess = (a) => !!(a && (a.role || a.inherited));
+    const selectable = (p) => canShare() && p.username !== me() && (p.active || isAdmin());
+
+    function rows() {
+      const known = new Map((st.people || []).map((p) => [p.username, { ...p, active: true }]));
+      // Members no longer in the directory (disabled) still show, so admins can remove them.
+      for (const a of st.access) {
+        if (!known.has(a.username)) known.set(a.username, { username: a.username, display_name: a.username, active: false });
+      }
+      return [...known.values()].sort((x, y) => {
+        const ax = hasAccess(accessOf(x.username)) ? 0 : 1;
+        const ay = hasAccess(accessOf(y.username)) ? 0 : 1;
+        return ax - ay || x.display_name.localeCompare(y.display_name, undefined, { sensitivity: "base" });
+      });
+    }
+
+    function visibleRows() {
+      return rows().filter((p) => {
+        const a = accessOf(p.username);
+        if (st.filter === "with" && !hasAccess(a)) return false;
+        if (st.filter === "without" && hasAccess(a)) return false;
+        if (!st.query) return true;
+        return p.username.toLowerCase().includes(st.query) || p.display_name.toLowerCase().includes(st.query);
+      });
+    }
+
+    function accessCell(p) {
+      const a = accessOf(p.username);
+      const parts = [];
+      if (a && a.role) parts.push(el("span", { class: `role-badge role-${a.role}` }, a.role));
+      if (a && a.inherited) {
+        parts.push(el("span", { class: "muted share-inherited", title: "From the workspace" }, `${a.inherited} via workspace`));
+      }
+      if (!parts.length) parts.push(el("span", { class: "muted" }, "No access"));
+      return el("span", { class: "share-access" }, ...parts);
+    }
+
+    function personInitials(p) {
+      const parts = p.display_name.trim().split(/\s+/).filter(Boolean);
+      const text = parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : p.display_name.slice(0, 2);
+      return text.toUpperCase();
+    }
+
+    function drawTabs() {
+      tabs.replaceChildren(
+        ...scopes.map((sc) =>
+          el(
+            "button",
+            {
+              class: `share-tab${sc === st.scope ? " active" : ""}`,
+              type: "button",
+              role: "tab",
+              "aria-selected": sc === st.scope ? "true" : "false",
+              title: `${sc.label}: ${sc.name}`,
+              onclick: () => {
+                if (sc === st.scope) return;
+                st.scope = sc;
+                st.selected.clear();
+                drawTabs();
+                load();
+              },
+            },
+            el("span", { class: "share-tab-label" }, sc.label),
+            el("span", { class: "share-tab-name" }, sc.name),
+          ),
         ),
       );
     }
-  }
 
-  function memberSection(title, parentKey, parentId, path, canManage) {
-    const list = el("div", { class: "share-list" }, el("p", { class: "muted" }, "Loading…"));
+    function drawList() {
+      if (!st.people) return;
+      const shown = visibleRows();
+      const all = rows();
+      const withAccess = all.filter((p) => hasAccess(accessOf(p.username))).length;
+      count.textContent = `${withAccess} with access · ${all.length} people`;
+      const frag = document.createDocumentFragment();
+      for (const p of shown) {
+        const can = selectable(p);
+        const box = el("input", {
+          type: "checkbox",
+          class: "kv-check",
+          checked: st.selected.has(p.username),
+          disabled: !can,
+          "aria-label": `Select ${p.display_name}`,
+          onchange: (e) => {
+            if (e.target.checked) st.selected.add(p.username);
+            else st.selected.delete(p.username);
+            row.classList.toggle("selected", e.target.checked);
+            drawFooter();
+            syncAllBox(shown);
+          },
+        });
+        const row = el(
+          "label",
+          { class: `share-person${st.selected.has(p.username) ? " selected" : ""}${can ? "" : " locked"}`, role: "listitem" },
+          box,
+          el(
+            "span",
+            { class: "share-who" },
+            el("span", { class: "share-avatar", "aria-hidden": "true" }, personInitials(p)),
+            el(
+              "span",
+              { class: "share-names" },
+              el(
+                "span",
+                { class: "share-name" },
+                p.display_name,
+                p.username === me() ? el("span", { class: "share-tag" }, "You") : null,
+                p.active ? null : el("span", { class: "share-tag warn" }, "Disabled"),
+              ),
+              el("span", { class: "share-username muted" }, p.username),
+            ),
+          ),
+          accessCell(p),
+        );
+        frag.append(row);
+      }
+      if (!shown.length) {
+        frag.append(el("p", { class: "muted share-empty" }, st.query ? `No one matches "${st.query}".` : "No one here."));
+      }
+      list.replaceChildren(frag);
+      syncAllBox(shown);
+      drawFooter();
+    }
 
-    const refresh = async () => {
-      const rows = await api("GET", `${path}?${parentKey}=${parentId}`);
-      list.replaceChildren(
-        ...(rows.length
-          ? rows.map((m) => memberRow(m))
-          : [el("p", { class: "muted" }, "Nobody has access yet.")]),
-      );
+    function syncAllBox(shown) {
+      const pickable = shown.filter(selectable);
+      const picked = pickable.filter((p) => st.selected.has(p.username)).length;
+      allBox.disabled = !pickable.length;
+      allBox.checked = pickable.length > 0 && picked === pickable.length;
+      allBox.indeterminate = picked > 0 && picked < pickable.length;
+    }
+
+    allBox.onchange = () => {
+      const pickable = visibleRows().filter(selectable);
+      if (allBox.checked) pickable.forEach((p) => st.selected.add(p.username));
+      else pickable.forEach((p) => st.selected.delete(p.username));
+      drawList();
     };
 
-    const memberRow = (m) =>
-      el(
-        "div",
-        { class: "share-row" },
-        el("span", { class: "grow-text" }, m.username),
-        el(
-          "select",
-          {
-            class: "select",
-            disabled: !canManage,
-            "aria-label": `Role for ${m.username}`,
-            onchange: (e) => run(async () => {
-              await api("PATCH", `${path}${m.id}/`, { role: e.target.value });
-              await refresh();
-            }),
+    function drawFooter() {
+      if (!canShare()) {
+        note.textContent = "You can see who has access. Editors and admins can share.";
+        footer.replaceChildren();
+        return;
+      }
+      note.textContent = isAdmin()
+        ? ""
+        : "As an editor you can add people and raise them up to editor. Ask an admin to lower or remove access.";
+      const n = st.selected.size;
+      const roles = isAdmin() ? ROLES : ROLES.filter((r) => r !== "admin");
+      if (!roles.includes(st.role)) st.role = "viewer";
+      const roleSelect = el(
+        "select",
+        {
+          class: "select",
+          "aria-label": "Role to give",
+          disabled: st.busy,
+          onchange: (e) => {
+            st.role = e.target.value;
           },
-          ROLES.map((r) => el("option", { value: r, selected: r === m.role }, r)),
-        ),
-        canManage
+        },
+        roles.map((r) => el("option", { value: r, selected: r === st.role }, ROLE_NAMES[r] || r)),
+      );
+      footer.replaceChildren(...[
+        el("span", { class: "share-selected" }, n ? `${n} selected` : "Select people above"),
+        n ? el("button", { class: "btn-link", type: "button", onclick: () => { st.selected.clear(); drawList(); } }, "Clear") : null,
+        el("span", { class: "grow" }),
+        isAdmin()
           ? el(
               "button",
-              {
-                class: "icon-btn",
-                type: "button",
-                title: "Remove",
-                onclick: () => run(async () => {
-                  if (!(await confirmAction(`Remove ${m.username}?`, "Remove"))) return;
-                  await api("DELETE", `${path}${m.id}/`);
-                  await refresh();
-                }),
-              },
-              "×",
+              { class: "btn-danger-quiet", type: "button", disabled: !n || st.busy, onclick: () => apply("remove") },
+              "Remove access",
             )
           : null,
-      );
+        roleSelect,
+        el(
+          "button",
+          { class: "btn-primary", type: "button", disabled: !n || st.busy, onclick: () => apply(st.role) },
+          st.busy ? "Saving…" : `Give ${st.scope.key} access`,
+        ),
+      ].filter(Boolean));
+    }
 
-    const userInput = el("input", { class: "kv-input", placeholder: "username", spellcheck: false, autocomplete: "off" });
-    const roleSelect = el(
-      "select",
-      { class: "select", "aria-label": "Role" },
-      ROLES.map((r) => el("option", { value: r, selected: r === "viewer" }, r)),
-    );
-    const addForm = el(
-      "form",
-      {
-        class: "share-add",
-        onsubmit: (e) => {
-          e.preventDefault();
-          run(async () => {
-            const username = userInput.value.trim();
-            if (!username) return;
-            await api("POST", path, { [parentKey]: parentId, username, role: roleSelect.value });
-            userInput.value = "";
-            await refresh();
-          });
-        },
-      },
-      userInput,
-      roleSelect,
-      el("button", { class: "btn-secondary", type: "submit" }, "Add"),
-    );
+    async function apply(role) {
+      const usernames = [...st.selected];
+      if (!usernames.length) return;
+      if (role === "remove") {
+        const what = st.scope.key === "workspace" ? "this workspace" : "this collection";
+        const who = usernames.length === 1 ? usernames[0] : `${usernames.length} people`;
+        const extra = st.scope.key === "collection" ? " Access through the workspace stays." : "";
+        if (!(await confirmAction(`Remove ${who} from ${what}?${extra}`, "Remove access"))) return;
+      }
+      st.busy = true;
+      drawFooter();
+      try {
+        st.access = await api("POST", st.scope.path, { usernames, role });
+        st.selected.clear();
+        toast(role === "remove" ? `Access removed for ${usernames.length}.` : `${usernames.length} now ${role === "admin" ? "admin" : role}.`);
+      } catch (err) {
+        toast(errText(err), "error");
+      } finally {
+        st.busy = false;
+        drawList();
+      }
+    }
 
-    refresh().catch((err) => list.replaceChildren(el("p", { class: "error-text" }, errText(err))));
+    async function load() {
+      const scope = st.scope;
+      list.replaceChildren(el("p", { class: "muted share-empty" }, "Loading…"));
+      try {
+        const [people, access] = await Promise.all([st.people || api("GET", "/api/people/"), api("GET", scope.path)]);
+        if (scope !== st.scope) return;
+        st.people = people;
+        st.access = access;
+        drawList();
+      } catch (err) {
+        list.replaceChildren(el("p", { class: "error-text share-empty" }, errText(err)));
+      }
+    }
 
-    return el(
-      "section",
-      { class: "share-section" },
-      el("h3", {}, title),
-      list,
-      canManage ? addForm : el("p", { class: "muted" }, "Only admins can change access."),
-    );
+    drawTabs();
+    drawFooter();
+    load();
+    setTimeout(() => search.focus(), 0);
   }
 
   // ---------- Code editor (request body) ----------
@@ -3054,6 +3271,7 @@
     renderNotes();
     renderSaveState();
     renderTitlebar();
+    syncPresence();
   }
 
   function indent(node, depth) {
@@ -3085,7 +3303,10 @@
       list.replaceChildren(el("p", { class: "muted pad" }, "No collections yet. Create one with + New."));
       return;
     }
-    list.replaceChildren(...S.collections.map(collectionNode));
+    const note = S.workspace.shared_only
+      ? el("p", { class: "muted pad shared-note" }, "Only collections shared with you are shown.")
+      : null;
+    list.replaceChildren(...[note, ...S.collections.map(collectionNode)].filter(Boolean));
   }
 
   function collectionNode(c) {
@@ -3508,14 +3729,48 @@
     document.querySelector(".request-panel").classList.toggle("tall", S.reqTab === "Body" && d.bodyType === "raw");
   }
 
-  function kvTable(rows, addLabel) {
+  function kvTable(rows, addLabel, opts = {}) {
     const ro = viewRO();
     const table = el("div", { class: "kv" });
     rows.forEach((row, index) => {
+      const isFile = opts.files && row.type === "file";
+      const typeSelect = opts.files
+        ? el(
+            "select",
+            {
+              class: "select kv-type",
+              title: "Field type",
+              disabled: ro,
+              onchange: (e) => {
+                row.type = e.target.value;
+                if (row.type === "file") row.value = "";
+                else delete row.src;
+                renderRequestPanel();
+                changed();
+              },
+            },
+            el("option", { value: "text", selected: !isFile }, "Text"),
+            el("option", { value: "file", selected: isFile }, "File"),
+          )
+        : null;
+      const valueCell = isFile
+        ? fileButton(row, ro)
+        : varField(el("input", {
+            class: "kv-input",
+            placeholder: "Value",
+            value: row.value || "",
+            spellcheck: false,
+            autocomplete: "off",
+            disabled: ro,
+            oninput: (e) => {
+              row.value = e.target.value;
+              changed();
+            },
+          }));
       table.append(
         el(
           "div",
-          { class: "kv-row" },
+          { class: opts.files ? "kv-row kv-row-form" : "kv-row" },
           el("input", {
             type: "checkbox",
             class: "kv-check",
@@ -3539,18 +3794,8 @@
               changed();
             },
           })),
-          varField(el("input", {
-            class: "kv-input",
-            placeholder: "Value",
-            value: row.value || "",
-            spellcheck: false,
-            autocomplete: "off",
-            disabled: ro,
-            oninput: (e) => {
-              row.value = e.target.value;
-              changed();
-            },
-          })),
+          typeSelect,
+          valueCell,
           el(
             "button",
             {
@@ -3577,7 +3822,7 @@
             class: "add-row",
             type: "button",
             onclick: () => {
-              rows.push({ key: "", value: "", enabled: true });
+              rows.push(opts.files ? { key: "", value: "", enabled: true, type: "text" } : { key: "", value: "", enabled: true });
               renderRequestPanel();
               changed();
             },
@@ -3589,6 +3834,38 @@
       table.append(el("p", { class: "muted" }, "None."));
     }
     return table;
+  }
+
+  function fileName(path) {
+    return (path || "").split(/[\\/]/).pop();
+  }
+
+  // Files are chosen in the system dialog: the Rust side only sends files picked on this computer.
+  function fileButton(row, ro) {
+    const name = fileName(row.src);
+    return el(
+      "button",
+      {
+        class: `kv-file${name ? "" : " empty"}`,
+        type: "button",
+        title: row.src ? `${row.src}\nClick to choose another file.` : "Choose a file",
+        disabled: ro,
+        onclick: async () => {
+          try {
+            const picked = await invoke("pick_file");
+            if (!picked) return;
+            row.src = picked.path;
+            row.value = "";
+            renderRequestPanel();
+            changed();
+          } catch (err) {
+            toast(errText(err), "error");
+          }
+        },
+      },
+      icon("file"),
+      el("span", { class: "kv-file-name" }, name || "Choose file…"),
+    );
   }
 
   function bodyPanel() {
@@ -3623,7 +3900,7 @@
     } else if (d.bodyType === "x-www-form-urlencoded") {
       editor = kvTable(d.bodyFields, "Add field");
     } else if (d.bodyType === "form-data") {
-      editor = el("p", { class: "muted" }, "Form-data bodies with file uploads are not supported yet.");
+      editor = kvTable(d.bodyFields, "Add field", { files: true });
     } else {
       editor = el("p", { class: "muted" }, "This request has no body.");
     }
@@ -3717,18 +3994,32 @@
           { class: "send-error" },
           el("div", { class: "error-text" }, r.error),
           f.hint ? el("p", { class: "muted" }, f.hint) : null,
-          el("button", { class: "add-row", type: "button", onclick: () => toggleConsole(true) }, "Show details in the console"),
+          el(
+            "div",
+            { class: "send-error-actions" },
+            f.kind === "TLS" && f.sent && hostOf(f.sent.url) && !tlsIgnored(f.sent.url)
+              ? el(
+                  "button",
+                  { class: "btn-secondary", type: "button", onclick: () => run(() => ignoreTlsFor(hostOf(f.sent.url))) },
+                  `Ignore certificate errors for ${hostOf(f.sent.url)}`,
+                )
+              : null,
+            el("button", { class: "btn-link", type: "button", onclick: () => toggleConsole(true) }, "Show details in the console"),
+          ),
         ),
       );
       return;
     }
 
     const canSave = !S.savedView && !!S.lastSent && !!S.draft && canEditCol();
-    meta.replaceChildren(
+    meta.replaceChildren(...[
       el("span", { class: `status ${statusClass(r.status)}` }, `${r.status} ${r.statusText}`.trim()),
       el("span", {}, `${r.durationMs} ms`),
       el("span", {}, formatBytes(r.sizeBytes)),
-    );
+      r.tlsUnverified
+        ? el("span", { class: "tls-off", title: "Certificate errors are ignored for this host. Menu: Certificate exceptions." }, "Certificate not checked")
+        : null,
+    ].filter(Boolean));
     const copyLabel = S.resTab === "Headers" ? "Copy headers" : "Copy response body";
     const copyBtn = el("button", { class: "icon-btn copy-btn", type: "button", title: copyLabel, "aria-label": copyLabel }, icon("copy"));
     copyBtn.addEventListener("click", () =>
@@ -3825,14 +4116,25 @@
     } else if (d.bodyType === "x-www-form-urlencoded") {
       const params = new URLSearchParams();
       for (const f of d.bodyFields) {
-        if (f.enabled !== false && f.key && f.key.trim()) params.append(f.key.trim(), f.value || "");
+        if (f.enabled !== false && f.type !== "file" && f.key && f.key.trim()) params.append(f.key.trim(), f.value || "");
       }
       body = params.toString();
       if (body && !hasHeader("content-type")) {
         headers.push({ key: "Content-Type", value: "application/x-www-form-urlencoded" });
       }
     } else if (d.bodyType === "form-data") {
-      throw new Error("Form-data bodies are not supported yet.");
+      const form = [];
+      for (const f of d.bodyFields) {
+        if (f.enabled === false || !f.key || !f.key.trim()) continue;
+        if (f.type === "file") {
+          if (!f.src) throw new Error(`Choose a file for the form field "${f.key.trim()}".`);
+          form.push({ key: f.key.trim(), value: "", kind: "file", src: f.src });
+        } else {
+          form.push({ key: f.key.trim(), value: f.value || "", kind: "text", src: "" });
+        }
+      }
+      // Content-Type with the boundary is set when the body is built.
+      return { method: d.method, url: url.toString(), headers, body: null, form };
     }
 
     return { method: d.method, url: url.toString(), headers, body };
@@ -3847,6 +4149,83 @@
   function asFailure(err, kind = "Error") {
     if (err && typeof err === "object" && typeof err.message === "string" && err.kind) return err;
     return { message: errText(err), kind, hint: null, causes: [], sent: null, redirects: [], durationMs: 0 };
+  }
+
+  // ---------- Certificate exceptions ----------
+  // Hosts whose certificate errors are ignored, as Postman's "SSL certificate verification" off,
+  // but per host. Kept on this computer only, so a shared request cannot turn checks off.
+
+  const TLS_KEY = "fl.tls.ignoreHosts";
+
+  function tlsIgnoredHosts() {
+    try {
+      const list = JSON.parse(localStorage.getItem(TLS_KEY) || "[]");
+      return Array.isArray(list) ? list.filter((h) => typeof h === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function setTlsIgnoredHosts(list) {
+    localStorage.setItem(TLS_KEY, JSON.stringify([...new Set(list)].sort()));
+  }
+
+  function hostOf(url) {
+    try {
+      return new URL(url).host.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+
+  const tlsIgnored = (url) => !!hostOf(url) && tlsIgnoredHosts().includes(hostOf(url));
+
+  async function ignoreTlsFor(host) {
+    const ok = await confirmAction(
+      `Ignore certificate errors for ${host}? Requests to it will not check who the server is, so use this only for test servers you trust. You can undo it from the menu: Certificate exceptions.`,
+      "Ignore and resend",
+    );
+    if (!ok) return;
+    setTlsIgnoredHosts([...tlsIgnoredHosts(), host]);
+    send();
+  }
+
+  function openTlsExceptions() {
+    const body = el("div", { class: "dialog-body" });
+    const dlg = showDialog("Certificate exceptions", body);
+    const draw = () => {
+      const hosts = tlsIgnoredHosts();
+      body.replaceChildren(
+        el("p", { class: "muted" }, "Certificate errors are ignored for these hosts on this computer. Add one from a request's TLS error."),
+        hosts.length
+          ? el(
+              "div",
+              { class: "share-list" },
+              hosts.map((h) =>
+                el(
+                  "div",
+                  { class: "share-row" },
+                  el("span", { class: "grow-text mono" }, h),
+                  el(
+                    "button",
+                    {
+                      class: "btn-danger-quiet",
+                      type: "button",
+                      onclick: () => {
+                        setTlsIgnoredHosts(tlsIgnoredHosts().filter((x) => x !== h));
+                        draw();
+                      },
+                    },
+                    "Remove",
+                  ),
+                ),
+              ),
+            )
+          : el("p", {}, "None. Every certificate is checked."),
+        el("div", { class: "dialog-actions" }, el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Close")),
+      );
+    };
+    draw();
   }
 
   async function send() {
@@ -3865,7 +4244,11 @@
     }
     entry.method = request.method;
     entry.url = request.url;
-    entry.requestBody = request.body || "";
+    request.ignoreTls = tlsIgnored(request.url);
+    entry.ignoreTls = request.ignoreTls;
+    entry.requestBody = request.form
+      ? request.form.map((f) => (f.kind === "file" ? `${f.key}: [file] ${fileName(f.src)}` : `${f.key}: ${f.value}`)).join("\n")
+      : request.body || "";
 
     S.lastSent = snapshotOf(S.draft);
     S.sending = true;
@@ -4034,6 +4417,7 @@
       );
       if (r.httpVersion) general.push({ key: "HTTP version", value: r.httpVersion });
       if (r.remoteAddr) general.push({ key: "Server address", value: r.remoteAddr });
+      if (r.tlsUnverified) general.push({ key: "Certificate", value: "Not checked (host exception on this computer)" });
     } else if (err && err.durationMs) {
       general.push({ key: "Failed after", value: `${err.durationMs} ms` });
     }
@@ -4189,7 +4573,7 @@
       el(
         "div",
         { class: "con-head" },
-        el("strong", {}, "Console"),
+        el("span", { class: "con-name" }, "Console"),
         filter,
         errorsOnly,
         el("span", { class: "muted con-count" }, `${CON.entries.length} request${CON.entries.length === 1 ? "" : "s"}`),
@@ -4262,8 +4646,9 @@
       [
         { label: "New…", hint: "Ctrl+N", disabled: !signedIn || !S.workspace, action: openNewDialog },
         { label: "Environments and variables", disabled: !signedIn || !S.workspace, action: openEnvironmentsPage },
-        { label: "Share workspace…", disabled: !signedIn || !S.workspace, action: openShare },
+        { label: "Share workspace…", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: () => openShare("workspace") },
         { label: "Console", hint: "Ctrl+Alt+C", disabled: !signedIn, action: () => toggleConsole() },
+        { label: "Certificate exceptions…", action: openTlsExceptions },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
         "-",
         { label: "Light theme", checked: pref === "light", action: () => setTheme("light") },
@@ -4313,6 +4698,106 @@
 
   // A stable, muted colour per user, so the same person always looks the same.
   const AVATAR_COLOURS = ["#2383e2", "#0f7b6c", "#d9730d", "#9065b0", "#c14c8a", "#64473a", "#448361", "#337ea9"];
+  // ---------- Who else is online ----------
+  // A heartbeat every 30 s tells the backend which workspace this window has open; the answer
+  // is the other people in it right now. Only members get the list (not collection guests).
+
+  const PRESENCE_MS = 30000;
+  const PRESENCE_SHOWN = 4;
+  const PRES = { wsId: null, user: null, timer: null, list: [] };
+
+  function syncPresence() {
+    const wsId = S.me && S.workspace ? S.workspace.id : null;
+    const user = S.me ? S.me.username : null;
+    if (wsId === PRES.wsId && user === PRES.user) return;
+    // Left the previous workspace (switched, or signed out). Best effort.
+    if (PRES.wsId && PRES.user === user) api("DELETE", `/api/workspaces/${PRES.wsId}/presence/`).catch(() => {});
+    clearInterval(PRES.timer);
+    PRES.timer = null;
+    PRES.wsId = wsId;
+    PRES.user = user;
+    PRES.list = [];
+    renderPresence();
+    if (!wsId) return;
+    heartbeat();
+    PRES.timer = setInterval(heartbeat, PRESENCE_MS);
+  }
+
+  async function heartbeat() {
+    const wsId = PRES.wsId;
+    if (!wsId) return;
+    try {
+      const list = await api("POST", `/api/workspaces/${wsId}/presence/`, {});
+      if (wsId !== PRES.wsId) return;
+      PRES.list = Array.isArray(list) ? list : [];
+    } catch {
+      // Offline or signed out: show nobody rather than stale faces.
+      PRES.list = [];
+    }
+    renderPresence();
+  }
+
+  window.addEventListener("focus", () => {
+    if (PRES.wsId) heartbeat();
+  });
+
+  function nameInitials(name) {
+    const parts = String(name).trim().split(/\s+/).filter(Boolean);
+    const text = parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : String(name).slice(0, 2);
+    return text.toUpperCase() || "?";
+  }
+
+  const PRESENCE_ROLES = { admin: "Admin", editor: "Editor", viewer: "Viewer", guest: "Collection guest" };
+
+  function presenceTip(node, lines) {
+    node.addEventListener("mouseenter", () => showPresenceTip(node, lines));
+    node.addEventListener("focus", () => showPresenceTip(node, lines));
+    node.addEventListener("mouseleave", hidePresenceTip);
+    node.addEventListener("blur", hidePresenceTip);
+  }
+
+  function showPresenceTip(node, lines) {
+    hidePresenceTip();
+    const tip = el(
+      "div",
+      { class: "presence-tip", id: "presence-tip", role: "tooltip" },
+      lines.map((l, i) => el("div", { class: i % 2 ? "muted" : "presence-tip-name" }, l)),
+    );
+    document.body.append(tip);
+    const r = node.getBoundingClientRect();
+    const w = tip.offsetWidth;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+    tip.style.setProperty("left", `${left}px`);
+    tip.style.setProperty("top", `${r.bottom + 8}px`);
+  }
+
+  function hidePresenceTip() {
+    const tip = document.getElementById("presence-tip");
+    if (tip) tip.remove();
+  }
+
+  function renderPresence() {
+    const box = $("presence");
+    hidePresenceTip();
+    const list = PRES.list;
+    box.classList.toggle("hidden", !list.length);
+    box.setAttribute("aria-label", `${list.length} other ${list.length === 1 ? "person" : "people"} online`);
+    const shown = list.length > PRESENCE_SHOWN + 1 ? list.slice(0, PRESENCE_SHOWN) : list;
+    const rest = list.slice(shown.length);
+    const nodes = shown.map((p) => {
+      const node = el("span", { class: "presence-avatar", tabindex: "0", "aria-label": `${p.display_name}, ${PRESENCE_ROLES[p.role] || p.role}` }, nameInitials(p.display_name));
+      node.style.setProperty("--avatar", avatarColour(p.username));
+      presenceTip(node, [p.display_name, `${p.username} · ${PRESENCE_ROLES[p.role] || p.role}`]);
+      return node;
+    });
+    if (rest.length) {
+      const more = el("span", { class: "presence-avatar presence-more", tabindex: "0", "aria-label": `${rest.length} more online` }, `+${rest.length}`);
+      presenceTip(more, rest.flatMap((p) => [p.display_name, `${p.username} · ${PRESENCE_ROLES[p.role] || p.role}`]));
+      nodes.push(more);
+    }
+    box.replaceChildren(...nodes);
+  }
+
   function avatarColour(name) {
     let hash = 0;
     for (const ch of String(name)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
