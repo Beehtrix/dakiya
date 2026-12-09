@@ -11,6 +11,7 @@ from .models import (
     Environment,
     Folder,
     Role,
+    SavedResponse,
     Variable,
     Workspace,
     WorkspaceMember,
@@ -21,6 +22,8 @@ from .serializers import (
     CollectionSerializer,
     EnvironmentSerializer,
     FolderSerializer,
+    SavedResponseListSerializer,
+    SavedResponseSerializer,
     VariableSerializer,
     WorkspaceMemberSerializer,
     WorkspaceSerializer,
@@ -194,6 +197,37 @@ class ApiRequestViewSet(CollectionScopedViewSet):
 
     def extra_save_kwargs(self):
         return {"created_by": self.request.user}
+
+
+class SavedResponseViewSet(viewsets.ModelViewSet):
+    """Responses saved on requests. Readable with the request; writable with editor access."""
+
+    def get_queryset(self):
+        reachable = permissions.accessible_collections(self.request.user)
+        queryset = SavedResponse.objects.filter(request__collection__in=reachable).select_related(
+            "request", "created_by"
+        )
+        queryset = _filter_by_query(queryset, self.request, "request", "request_id")
+        return _filter_by_query(queryset, self.request, "collection", "request__collection_id")
+
+    def get_serializer_class(self):
+        return SavedResponseListSerializer if self.action == "list" else SavedResponseSerializer
+
+    def perform_create(self, serializer):
+        self._require_edit(serializer.validated_data["request"].collection)
+        serializer.save(created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        self._require_edit(serializer.instance.request.collection)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        self._require_edit(instance.request.collection)
+        instance.delete()
+
+    def _require_edit(self, collection):
+        if not permissions.can_edit_collection(self.request.user, collection):
+            raise PermissionDenied("Editor role required on this collection.")
 
 
 class EnvironmentViewSet(viewsets.ModelViewSet):

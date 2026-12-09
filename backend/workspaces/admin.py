@@ -6,6 +6,7 @@ from .models import (
     CollectionMember,
     Environment,
     Folder,
+    SavedResponse,
     Variable,
     Workspace,
     WorkspaceMember,
@@ -61,3 +62,9 @@ class VariableAdmin(admin.ModelAdmin):
     list_display = ("key", "environment", "collection", "is_secret")
     list_filter = ("is_secret",)
     search_fields = ("key",)
+
+
+@admin.register(SavedResponse)
+class SavedResponseAdmin(admin.ModelAdmin):
+    list_display = ("name", "request", "status", "created_by", "created_at")
+    search_fields = ("name",)

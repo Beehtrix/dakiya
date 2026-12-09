@@ -1,7 +1,12 @@
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework import authentication, exceptions
 
 ADMIN_GROUP = "fiberline-admins"
+# "Last seen" is written at most this often, so reads do not turn into writes.
+LAST_SEEN_STEP = timedelta(minutes=5)
 
 
 class AutheliaHeaderAuthentication(authentication.BaseAuthentication):
@@ -34,6 +39,10 @@ class AutheliaHeaderAuthentication(authentication.BaseAuthentication):
         if user.is_staff != is_admin:
             user.is_staff = is_admin
             changed.append("is_staff")
+        now = timezone.now()
+        if user.last_seen_at is None or now - user.last_seen_at > LAST_SEEN_STEP:
+            user.last_seen_at = now
+            changed.append("last_seen_at")
         if changed:
             user.save(update_fields=changed)
 

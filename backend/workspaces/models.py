@@ -132,7 +132,8 @@ class ApiRequest(TimestampedModel):
     )
     name = models.CharField(max_length=200)
     method = models.CharField(max_length=10, choices=HttpMethod.choices, default=HttpMethod.GET)
-    url = models.TextField()
+    # Blank is allowed: a new request starts empty, as in Postman.
+    url = models.TextField(blank=True)
     # Rows look like {"key": "...", "value": "...", "enabled": true}.
     params = models.JSONField(default=list, blank=True)
     headers = models.JSONField(default=list, blank=True)
@@ -207,3 +208,34 @@ class Variable(TimestampedModel):
 
     def __str__(self) -> str:
         return self.key
+
+
+class SavedResponse(TimestampedModel):
+    """A response saved on a request, with the request as it was sent (Postman calls these examples).
+
+    The snapshot keeps method, URL, params, headers, body and auth type. It never keeps auth
+    credentials, so saving a response cannot copy a token into another record.
+    """
+
+    request = models.ForeignKey(ApiRequest, on_delete=models.CASCADE, related_name="saved_responses")
+    name = models.CharField(max_length=200)
+    request_snapshot = models.JSONField(default=dict, blank=True)
+    status = models.PositiveSmallIntegerField()
+    status_text = models.CharField(max_length=100, blank=True)
+    headers = models.JSONField(default=list, blank=True)
+    body = models.TextField(blank=True)
+    duration_ms = models.PositiveIntegerField(default=0)
+    size_bytes = models.PositiveBigIntegerField(default=0)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="saved_responses",
+    )
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+    def __str__(self) -> str:
+        return self.name

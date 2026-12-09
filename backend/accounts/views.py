@@ -13,6 +13,7 @@ def me(request):
         {
             "username": user.username,
             "email": user.email,
+            "display_name": request.headers.get("Remote-Name", "").strip() or user.username,
             "groups": groups,
             "is_admin": ADMIN_GROUP in groups,
         }

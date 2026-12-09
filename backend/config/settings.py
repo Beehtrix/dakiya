@@ -123,3 +123,11 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
 }
+
+# User management: the backend's own LDAP account writes users and role groups.
+# See fiberline-iac/scripts/ldap-admin.sh (init) for the account and its access rules.
+LDAP_URL = os.environ.get("LDAP_URL", "")
+LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "dc=fiberline,dc=local")
+LDAP_BIND_DN = os.environ.get("LDAP_BIND_DN", "")
+LDAP_BIND_PASSWORD = os.environ.get("LDAP_BIND_PASSWORD", "")
+FIBERLINE_DIRECTORY_CLASS = os.environ.get("FIBERLINE_DIRECTORY_CLASS", "accounts.directory.LdapDirectory")

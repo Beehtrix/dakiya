@@ -1,7 +1,17 @@
 from django.contrib.auth import get_user_model
 from rest_framework.test import APITestCase
 
-from .models import Collection, CollectionMember, Environment, Folder, Role, Variable, Workspace, WorkspaceMember
+from .models import (
+    ApiRequest,
+    Collection,
+    CollectionMember,
+    Environment,
+    Folder,
+    Role,
+    Variable,
+    Workspace,
+    WorkspaceMember,
+)
 
 User = get_user_model()
 
@@ -151,6 +161,15 @@ class RequestAndFolderTests(ApiTestBase):
             )
             self.assertEqual(response.status_code, 201, response.content)
 
+    def test_new_request_with_blank_url_is_accepted(self):
+        response = self.post(
+            "/api/requests/",
+            self.editor,
+            {"collection": self.collection.id, "folder": self.folder.id, "name": "New Request", "url": ""},
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()["url"], "")
+
     def test_invalid_method_is_rejected(self):
         response = self.post(
             "/api/requests/",
@@ -190,6 +209,71 @@ class RequestAndFolderTests(ApiTestBase):
 
     def test_outsider_cannot_list_requests_of_collection(self):
         self.assertEqual(self.get("/api/folders/", self.outsider).json(), [])
+
+
+class FolderNestingTests(ApiTestBase):
+    def setUp(self):
+        super().setUp()
+        self.top = Folder.objects.create(collection=self.collection, name="Top")
+        self.child = Folder.objects.create(collection=self.collection, name="Child", parent=self.top)
+
+    def test_folder_can_be_nested_and_moved_to_root(self):
+        grandchild = self.post(
+            "/api/folders/", self.editor, {"collection": self.collection.id, "parent": self.child.id, "name": "Deep"}
+        )
+        self.assertEqual(grandchild.status_code, 201, grandchild.content)
+        moved = self.patch(f"/api/folders/{grandchild.json()['id']}/", self.editor, {"parent": None})
+        self.assertEqual(moved.status_code, 200, moved.content)
+        self.assertIsNone(moved.json()["parent"])
+
+    def test_folder_cannot_go_inside_itself_or_its_child(self):
+        self.assertEqual(self.patch(f"/api/folders/{self.top.id}/", self.editor, {"parent": self.top.id}).status_code, 400)
+        self.assertEqual(self.patch(f"/api/folders/{self.top.id}/", self.editor, {"parent": self.child.id}).status_code, 400)
+
+    def test_folder_cannot_change_collection(self):
+        response = self.patch(f"/api/folders/{self.top.id}/", self.editor, {"collection": self.other_collection.id})
+        self.assertEqual(response.status_code, 400)
+
+
+class SavedResponseTests(ApiTestBase):
+    def setUp(self):
+        super().setUp()
+        self.req = ApiRequest.objects.create(collection=self.collection, name="Ping", url="https://a/ping")
+        self.payload = {
+            "request": self.req.id,
+            "name": "200 OK",
+            "request_snapshot": {"method": "GET", "url": "https://a/ping", "params": [], "auth_type": "bearer"},
+            "status": 200,
+            "status_text": "OK",
+            "headers": [{"key": "Content-Type", "value": "application/json"}],
+            "body": '{"ok": true}',
+            "duration_ms": 12,
+            "size_bytes": 12,
+        }
+
+    def test_editor_saves_and_guest_reads(self):
+        created = self.post("/api/saved-responses/", self.editor, self.payload)
+        self.assertEqual(created.status_code, 201, created.content)
+        listed = self.get(f"/api/saved-responses/?collection={self.collection.id}", self.guest).json()
+        self.assertEqual([r["name"] for r in listed], ["200 OK"])
+        self.assertNotIn("body", listed[0])
+        full = self.get(f"/api/saved-responses/{created.json()['id']}/", self.guest).json()
+        self.assertEqual(full["body"], '{"ok": true}')
+        self.assertEqual(full["request_snapshot"]["auth_type"], "bearer")
+
+    def test_viewer_cannot_save_and_outsider_cannot_see(self):
+        self.assertEqual(self.post("/api/saved-responses/", self.viewer, self.payload).status_code, 403)
+        self.post("/api/saved-responses/", self.editor, self.payload)
+        self.assertEqual(self.get("/api/saved-responses/", self.outsider).json(), [])
+
+    def test_snapshot_never_stores_credentials(self):
+        self.payload["request_snapshot"]["auth_config"] = {"token": "secret"}
+        self.assertEqual(self.post("/api/saved-responses/", self.editor, self.payload).status_code, 400)
+
+    def test_deleting_request_deletes_saved_responses(self):
+        self.post("/api/saved-responses/", self.editor, self.payload)
+        self.delete(f"/api/requests/{self.req.id}/", self.editor)
+        self.assertEqual(self.get("/api/saved-responses/", self.editor).json(), [])
 
 
 class EnvironmentAndVariableTests(ApiTestBase):

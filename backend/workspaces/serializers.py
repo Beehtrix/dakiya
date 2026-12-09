@@ -8,6 +8,7 @@ from .models import (
     CollectionMember,
     Environment,
     Folder,
+    SavedResponse,
     Variable,
     Workspace,
     WorkspaceMember,
@@ -92,10 +93,19 @@ class FolderSerializer(serializers.ModelSerializer):
         fields = ["id", "collection", "parent", "name", "position"]
 
     def validate(self, attrs):
+        if self.instance and "collection" in attrs and attrs["collection"].id != self.instance.collection_id:
+            raise serializers.ValidationError({"collection": "A folder cannot move to another collection."})
         collection = attrs.get("collection", getattr(self.instance, "collection", None))
         parent = attrs.get("parent")
         if parent and parent.collection_id != collection.id:
             raise serializers.ValidationError({"parent": "Parent folder belongs to another collection."})
+        if parent and self.instance:
+            # Walk up from the new parent: meeting this folder means the move would make a loop.
+            node = parent
+            while node is not None:
+                if node.pk == self.instance.pk:
+                    raise serializers.ValidationError({"parent": "A folder cannot go inside itself."})
+                node = node.parent
         return attrs
 
 
@@ -204,3 +214,71 @@ class VariableSerializer(serializers.ModelSerializer):
         if self.instance and attrs.get("value") == SECRET_MASK and self.instance.is_secret:
             attrs.pop("value")
         return attrs
+
+
+SNAPSHOT_FIELDS = ("method", "url", "params", "headers", "body_type", "body_raw", "body_fields", "auth_type")
+MAX_SAVED_BODY = 5 * 1024 * 1024  # characters
+
+
+class SavedResponseListSerializer(serializers.ModelSerializer):
+    """Light rows for the sidebar: no body or headers."""
+
+    class Meta:
+        model = SavedResponse
+        fields = ["id", "request", "name", "status", "created_at"]
+
+
+class SavedResponseSerializer(serializers.ModelSerializer):
+    created_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SavedResponse
+        fields = [
+            "id",
+            "request",
+            "name",
+            "request_snapshot",
+            "status",
+            "status_text",
+            "headers",
+            "body",
+            "duration_ms",
+            "size_bytes",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["created_at", "updated_at"]
+
+    def get_created_by(self, obj):
+        return obj.created_by.username if obj.created_by else None
+
+    def validate_request(self, value):
+        if self.instance and value.pk != self.instance.request_id:
+            raise serializers.ValidationError("A saved response cannot move to another request.")
+        return value
+
+    def validate_status(self, value):
+        if not 100 <= value <= 599:
+            raise serializers.ValidationError("Status must be between 100 and 599.")
+        return value
+
+    def validate_headers(self, value):
+        return _validate_kv_list(value, "headers")
+
+    def validate_body(self, value):
+        if len(value) > MAX_SAVED_BODY:
+            raise serializers.ValidationError("Response body is too large to save (limit 5 MB).")
+        return value
+
+    def validate_request_snapshot(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Must be an object.")
+        unknown = set(value) - set(SNAPSHOT_FIELDS)
+        if unknown:
+            # auth_config is rejected on purpose: credentials are never stored in a snapshot.
+            raise serializers.ValidationError(f"Unknown fields: {', '.join(sorted(unknown))}.")
+        for field in ("params", "headers", "body_fields"):
+            if field in value:
+                _validate_kv_list(value[field], f"request_snapshot.{field}")
+        return value
