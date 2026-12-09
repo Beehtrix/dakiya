@@ -1,12 +1,17 @@
 // Hide the extra console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use reqwest::cookie::{CookieStore, Jar};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::State;
+use tauri::{Manager, State};
 
 const ALLOWED_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -24,8 +29,18 @@ struct KeyValue {
 struct AppState {
     api_base: String,
     auth_base: String,
-    /// Cookie-enabled client that holds the Authelia session. Replaced on sign-out.
-    session: Mutex<reqwest::Client>,
+    /// The Authelia session: a cookie-enabled client and its cookie jar. Replaced on sign-out.
+    session: Mutex<Session>,
+    /// The account this window is signed in as.
+    user: Mutex<Option<String>>,
+    /// This copy of the app's slot (see "Remembered sign-in"). Set once the window starts.
+    instance: Mutex<Option<Instance>>,
+}
+
+#[derive(Clone)]
+struct Session {
+    client: reqwest::Client,
+    jar: Arc<Jar>,
 }
 
 fn env_url(name: &str, default: &str) -> String {
@@ -35,28 +50,315 @@ fn env_url(name: &str, default: &str) -> String {
         .to_string()
 }
 
+/// True for development hosts: localhost and names under .localhost.
+fn is_local_dev_url(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .map(|h| h == "localhost" || h.ends_with(".localhost"))
+        .unwrap_or(false)
+}
+
+fn new_session(state: &AppState) -> Result<Session, String> {
+    build_session(&state.api_base)
+}
+
 /// Builds the client used for Fiberline's own API and sign-in.
 ///
-/// Only for local development: set FIBERLINE_ACCEPT_INVALID_CERTS=1 so the local Caddy CA is accepted.
-/// Never set it on a real install. The client for arbitrary user requests (send_request) is always strict.
-fn new_session_client() -> Result<reqwest::Client, String> {
+/// The local Caddy CA is accepted only in development: FIBERLINE_ACCEPT_INVALID_CERTS=1, or a
+/// debug build talking to a *.localhost server (so a copy opened from the taskbar works too).
+/// Release builds never accept it on their own. The client for user requests (send_request) is
+/// always strict.
+fn build_session(api_base: &str) -> Result<Session, String> {
     let accept_invalid = std::env::var("FIBERLINE_ACCEPT_INVALID_CERTS")
         .map(|v| v == "1")
-        .unwrap_or(false);
-    reqwest::Client::builder()
-        .cookie_store(true)
+        .unwrap_or(false)
+        || (cfg!(debug_assertions) && is_local_dev_url(api_base));
+    let jar = Arc::new(Jar::default());
+    let client = reqwest::Client::builder()
+        .cookie_provider(jar.clone())
         .timeout(REQUEST_TIMEOUT)
         .danger_accept_invalid_certs(accept_invalid)
         .build()
-        .map_err(|e| format!("Could not create HTTP client: {e}"))
+        .map_err(|e| format!("Could not create HTTP client: {e}"))?;
+    Ok(Session { client, jar })
 }
 
-fn current_client(state: &AppState) -> Result<reqwest::Client, String> {
+fn current_session(state: &AppState) -> Result<Session, String> {
     state
         .session
         .lock()
         .map(|guard| guard.clone())
         .map_err(|_| "Internal error: session lock poisoned.".to_string())
+}
+
+fn current_client(state: &AppState) -> Result<reqwest::Client, String> {
+    current_session(state).map(|s| s.client)
+}
+
+fn replace_session(state: &AppState, fresh: Session) -> Result<(), String> {
+    let mut guard = state
+        .session
+        .lock()
+        .map_err(|_| "Internal error: session lock poisoned.".to_string())?;
+    *guard = fresh;
+    Ok(())
+}
+
+// ---------- Remembered sign-in, several accounts and windows ----------
+//
+// With "Keep me signed in", the Authelia session cookies are kept in the operating system's
+// credential store (Windows Credential Manager), one entry per account, never in a plain file.
+// They are removed on sign-out, and when the backend no longer accepts them.
+//
+// Several copies of the app can run at once (Shift+click on the taskbar icon), each signed in
+// as a different account. Every running copy holds a numbered slot through a locked file; the
+// slot remembers its last account, so the second window reopens as the account it had before.
+// accounts.json (in the app's local data folder) holds only usernames, never secrets.
+
+const KEYRING_SERVICE: &str = "com.fiberline.desktop";
+const MAX_SLOTS: usize = 32;
+
+#[derive(Serialize, Deserialize, Default)]
+struct StoredCookies {
+    /// Cookie header values, per host, as the jar would send them.
+    auth: String,
+    api: String,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct AccountsFile {
+    /// Accounts with a stored session on this machine, most recently used first.
+    #[serde(default)]
+    accounts: Vec<String>,
+    /// Slot number (as text) to the account that slot used last.
+    #[serde(default)]
+    slots: BTreeMap<String, String>,
+}
+
+struct Instance {
+    slot: usize,
+    dir: PathBuf,
+    /// Held for the life of the process: the slot is free again once this copy exits.
+    _lock: File,
+}
+
+/// Takes the lowest free slot. None when the data folder cannot be used: the app then works
+/// as a single copy that does not remember which account it had.
+fn claim_slot(dir: &Path) -> Option<Instance> {
+    std::fs::create_dir_all(dir).ok()?;
+    for slot in 0..MAX_SLOTS {
+        let path = dir.join(format!("instance-{slot}.lock"));
+        let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(&path) else {
+            continue;
+        };
+        if file.try_lock().is_ok() {
+            return Some(Instance { slot, dir: dir.to_path_buf(), _lock: file });
+        }
+    }
+    None
+}
+
+fn accounts_path(state: &AppState) -> Option<PathBuf> {
+    let guard = state.instance.lock().ok()?;
+    guard.as_ref().map(|i| i.dir.join("accounts.json"))
+}
+
+fn slot_key(state: &AppState) -> Option<String> {
+    let guard = state.instance.lock().ok()?;
+    guard.as_ref().map(|i| i.slot.to_string())
+}
+
+fn read_accounts(state: &AppState) -> AccountsFile {
+    accounts_path(state)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Read, change, write. Copies of the app rarely write at the same moment; the worst case is a
+/// lost "last account" hint, never a lost session.
+fn update_accounts(state: &AppState, change: impl FnOnce(&mut AccountsFile)) {
+    let Some(path) = accounts_path(state) else { return };
+    let mut file = read_accounts(state);
+    change(&mut file);
+    if let Ok(text) = serde_json::to_string_pretty(&file) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+fn keyring_entry(state: &AppState, username: &str) -> Result<keyring::Entry, String> {
+    // One entry per Fiberline server and account, so a dev and a production install never mix.
+    keyring::Entry::new(KEYRING_SERVICE, &format!("{}#{}", state.auth_base, username))
+        .map_err(|e| format!("Could not open the credential store: {e}"))
+}
+
+fn cookie_header(jar: &Jar, base: &str) -> String {
+    reqwest::Url::parse(base)
+        .ok()
+        .and_then(|url| jar.cookies(&url))
+        .and_then(|value| value.to_str().ok().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn store_session(state: &AppState, username: &str, session: &Session) -> Result<(), String> {
+    let cookies = StoredCookies {
+        auth: cookie_header(&session.jar, &state.auth_base),
+        api: cookie_header(&session.jar, &state.api_base),
+    };
+    if cookies.auth.is_empty() && cookies.api.is_empty() {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&cookies).map_err(|e| e.to_string())?;
+    keyring_entry(state, username)?
+        .set_password(&text)
+        .map_err(|e| format!("Could not save the session: {e}"))?;
+    update_accounts(state, |f| {
+        f.accounts.retain(|a| a != username);
+        f.accounts.insert(0, username.to_string());
+    });
+    Ok(())
+}
+
+fn forget_account(state: &AppState, username: &str) {
+    if let Ok(entry) = keyring_entry(state, username) {
+        // NoEntry is fine: nothing was stored.
+        let _ = entry.delete_credential();
+    }
+    update_accounts(state, |f| {
+        f.accounts.retain(|a| a != username);
+        f.slots.retain(|_, a| a != username);
+    });
+}
+
+fn load_stored_cookies(state: &AppState, username: &str) -> Option<StoredCookies> {
+    let text = keyring_entry(state, username).ok()?.get_password().ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Puts stored cookies back in a jar, each for the host it was sent to.
+fn restore_cookies(jar: &Jar, base: &str, header: &str) {
+    let Ok(url) = reqwest::Url::parse(base) else { return };
+    for pair in header.split(';').map(str::trim).filter(|p| p.contains('=')) {
+        jar.add_cookie_str(&format!("{pair}; Path=/; Secure; HttpOnly"), &url);
+    }
+}
+
+/// Reads /api/me/ with a session. Ok(None) means the session is not valid (any more).
+async fn fetch_me(state: &AppState, client: &reqwest::Client) -> Result<Option<Value>, String> {
+    let response = client
+        .get(format!("{}/api/me/", state.api_base))
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach the API: {e}"))?;
+    if !response.status().is_success() {
+        return Ok(None);
+    }
+    // Without a valid session the gateway may redirect to the sign-in page, which is HTML.
+    let me = response.json::<Value>().await.ok();
+    Ok(me.filter(|v| v.get("username").and_then(Value::as_str).is_some()))
+}
+
+fn set_user(state: &AppState, username: Option<String>) -> Result<(), String> {
+    let mut guard = state.user.lock().map_err(|_| "Internal error: user lock poisoned.".to_string())?;
+    *guard = username;
+    Ok(())
+}
+
+fn current_user(state: &AppState) -> Option<String> {
+    state.user.lock().ok().and_then(|g| g.clone())
+}
+
+/// Makes this window use an account: its session, and the slot's "last account".
+fn activate(state: &AppState, username: &str, session: Session) -> Result<(), String> {
+    replace_session(state, session)?;
+    set_user(state, Some(username.to_string()))?;
+    if let Some(slot) = slot_key(state) {
+        update_accounts(state, |f| {
+            f.slots.insert(slot, username.to_string());
+        });
+    }
+    Ok(())
+}
+
+/// Tries a stored session. Ok(None) when there is none or it has ended (it is then forgotten).
+async fn try_stored(state: &AppState, username: &str) -> Result<Option<Value>, String> {
+    let Some(cookies) = load_stored_cookies(state, username) else {
+        return Ok(None);
+    };
+    let session = new_session(state)?;
+    restore_cookies(&session.jar, &state.auth_base, &cookies.auth);
+    restore_cookies(&session.jar, &state.api_base, &cookies.api);
+    match fetch_me(state, &session.client).await? {
+        Some(me) => {
+            activate(state, username, session)?;
+            Ok(Some(me))
+        }
+        None => {
+            forget_account(state, username);
+            Ok(None)
+        }
+    }
+}
+
+/// Earlier versions kept one session per server, without the account name. Moves it over once.
+async fn migrate_legacy(state: &AppState) -> Result<Option<Value>, String> {
+    let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &state.auth_base) else {
+        return Ok(None);
+    };
+    let Ok(text) = entry.get_password() else { return Ok(None) };
+    let _ = entry.delete_credential();
+    let Ok(cookies) = serde_json::from_str::<StoredCookies>(&text) else { return Ok(None) };
+    let session = new_session(state)?;
+    restore_cookies(&session.jar, &state.auth_base, &cookies.auth);
+    restore_cookies(&session.jar, &state.api_base, &cookies.api);
+    let Some(me) = fetch_me(state, &session.client).await? else { return Ok(None) };
+    let username = me.get("username").and_then(Value::as_str).unwrap_or_default().to_string();
+    let _ = store_session(state, &username, &session);
+    activate(state, &username, session)?;
+    Ok(Some(me))
+}
+
+/// Signs this window back in as the account its slot used last, if that session still works.
+/// Returns the user, or null when the sign-in page should be shown.
+#[tauri::command]
+async fn restore_session(state: State<'_, AppState>) -> Result<Option<Value>, String> {
+    let file = read_accounts(&state);
+    let slot_account = slot_key(&state).and_then(|k| file.slots.get(&k).cloned());
+    if let Some(username) = slot_account {
+        return try_stored(&state, &username).await;
+    }
+    if slot_key(&state).as_deref() == Some("0") || slot_key(&state).is_none() {
+        return migrate_legacy(&state).await;
+    }
+    Ok(None)
+}
+
+/// Accounts with a stored session on this machine, for "Continue as …" on the sign-in page.
+#[tauri::command]
+fn remembered_accounts(state: State<'_, AppState>) -> Vec<String> {
+    read_accounts(&state)
+        .accounts
+        .into_iter()
+        .filter(|a| load_stored_cookies(&state, a).is_some())
+        .collect()
+}
+
+/// Switches this window to a remembered account.
+#[tauri::command]
+async fn use_account(state: State<'_, AppState>, username: String) -> Result<Value, String> {
+    try_stored(&state, &username)
+        .await?
+        .ok_or_else(|| format!("The saved session of {username} has ended. Sign in again."))
+}
+
+/// Removes a remembered account from this machine without signing it out elsewhere.
+#[tauri::command]
+fn forget_remembered(state: State<'_, AppState>, username: String) {
+    forget_account(&state, &username);
 }
 
 // ---------- Sign-in ----------
@@ -70,13 +372,22 @@ struct FirstFactorBody<'a> {
 }
 
 /// Signs in through Authelia's API and returns the backend's view of the user (/api/me/).
+/// With `remember`, the session survives restarts (see "Remembered sign-in").
 #[tauri::command]
-async fn login(state: State<'_, AppState>, username: String, password: String) -> Result<Value, String> {
-    let client = current_client(&state)?;
+async fn login(
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+    remember: Option<bool>,
+) -> Result<Value, String> {
+    let remember = remember.unwrap_or(false);
+    // Start from a clean session so cookies of an earlier user never carry over.
+    let session = new_session(&state)?;
+    let client = session.client.clone();
     let body = FirstFactorBody {
         username: username.trim(),
         password: &password,
-        keep_me_logged_in: false,
+        keep_me_logged_in: remember,
     };
 
     let response = client
@@ -90,29 +401,37 @@ async fn login(state: State<'_, AppState>, username: String, password: String) -
         return Err("Sign-in failed. Check your username and password.".to_string());
     }
 
-    let me = client
-        .get(format!("{}/api/me/", state.api_base))
-        .send()
+    let me = fetch_me(&state, &client)
         .await
-        .map_err(|e| format!("Signed in, but could not reach the API: {e}"))?;
-    if !me.status().is_success() {
-        return Err("Signed in, but the API did not accept the session.".to_string());
+        .map_err(|e| format!("Signed in, but {e}"))?
+        .ok_or_else(|| "Signed in, but the API did not accept the session.".to_string())?;
+    // The directory's spelling of the name, which is also what the API knows.
+    let account = me.get("username").and_then(Value::as_str).unwrap_or(username.trim()).to_string();
+
+    if remember {
+        // Not fatal: the user is signed in either way, just not remembered.
+        if let Err(e) = store_session(&state, &account, &session) {
+            eprintln!("{e}");
+        }
+    } else {
+        forget_account(&state, &account);
     }
-    me.json::<Value>()
-        .await
-        .map_err(|e| format!("Unexpected response from the API: {e}"))
+    activate(&state, &account, session)?;
+    Ok(me)
 }
 
-/// Drops the session cookies by replacing the client.
+/// Ends this window's Authelia session on the server, forgets its stored session and drops
+/// the cookies. Other windows signed in as other accounts are not affected.
 #[tauri::command]
-fn logout(state: State<'_, AppState>) -> Result<(), String> {
-    let fresh = new_session_client()?;
-    let mut guard = state
-        .session
-        .lock()
-        .map_err(|_| "Internal error: session lock poisoned.".to_string())?;
-    *guard = fresh;
-    Ok(())
+async fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    let client = current_client(&state)?;
+    // Best effort: sign-out on this machine must work even when the server is unreachable.
+    let _ = client.post(format!("{}/api/logout", state.auth_base)).send().await;
+    if let Some(username) = current_user(&state) {
+        forget_account(&state, &username);
+    }
+    set_user(&state, None)?;
+    replace_session(&state, new_session(&state)?)
 }
 
 // ---------- Fiberline API proxy ----------
@@ -169,8 +488,11 @@ async fn api_call(state: State<'_, AppState>, call: ApiCall) -> Result<Value, St
 /// Turns Django REST Framework error bodies into readable text.
 fn error_message(status: u16, body: &str) -> String {
     if let Ok(value) = serde_json::from_str::<Value>(body) {
-        if let Some(detail) = value.get("detail").and_then(Value::as_str) {
-            return detail.to_string();
+        // "detail" and "non_field_errors" are messages for the whole request: show them without a field name.
+        for key in ["detail", "non_field_errors"] {
+            if let Some(message) = value.get(key) {
+                return flatten(message);
+            }
         }
         if let Some(map) = value.as_object() {
             let lines: Vec<String> = map
@@ -198,6 +520,9 @@ fn flatten(value: &Value) -> String {
 
 // ---------- Arbitrary HTTP requests (the user's own API under test) ----------
 
+const USER_AGENT_VALUE: &str = concat!("Fiberline/", env!("CARGO_PKG_VERSION"));
+const MAX_REDIRECTS: usize = 10;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendRequestInput {
@@ -206,6 +531,23 @@ struct SendRequestInput {
     #[serde(default)]
     headers: Vec<KeyValue>,
     body: Option<String>,
+}
+
+/// What actually went out, after defaults were added. Shown in the console.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SentRequest {
+    method: String,
+    url: String,
+    headers: Vec<KeyValue>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Redirect {
+    status: u16,
+    from: String,
+    to: String,
 }
 
 #[derive(Serialize)]
@@ -217,60 +559,214 @@ struct SendResponse {
     body: String,
     duration_ms: u64,
     size_bytes: usize,
+    sent: SentRequest,
+    final_url: String,
+    http_version: String,
+    remote_addr: Option<String>,
+    redirects: Vec<Redirect>,
 }
 
-/// Sends one HTTP request from the desktop app and returns the response.
-///
-/// This uses a separate client with no Fiberline session cookies, so credentials for the
-/// API under test never leak to Fiberline and the Fiberline session never leaks to other hosts.
-#[tauri::command]
-async fn send_request(input: SendRequestInput) -> Result<SendResponse, String> {
-    let method = input.method.trim().to_ascii_uppercase();
-    if !ALLOWED_METHODS.contains(&method.as_str()) {
-        return Err(format!("Unsupported method: {method}"));
+/// A failed send, with enough detail to debug it: the category, every underlying cause
+/// (for example the TLS reason), a plain-language hint and what was sent.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SendFailure {
+    message: String,
+    kind: String,
+    hint: Option<String>,
+    causes: Vec<String>,
+    sent: Option<SentRequest>,
+    redirects: Vec<Redirect>,
+    duration_ms: u64,
+}
+
+impl SendFailure {
+    fn setup(message: impl Into<String>) -> Self {
+        SendFailure {
+            message: message.into(),
+            kind: "Setup".to_string(),
+            hint: None,
+            causes: Vec::new(),
+            sent: None,
+            redirects: Vec::new(),
+            duration_ms: 0,
+        }
     }
+}
 
-    let url = reqwest::Url::parse(input.url.trim()).map_err(|e| format!("Invalid URL: {e}"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("Only http and https URLs are supported.".to_string());
+/// Every message in an error's source chain, without repeats.
+fn error_causes(err: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current = Some(err);
+    while let Some(e) = current {
+        let text = e.to_string();
+        if !text.is_empty() && !out.iter().any(|seen| seen == &text) {
+            out.push(text);
+        }
+        current = e.source();
     }
+    out
+}
 
-    let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|e| format!("Could not create HTTP client: {e}"))?;
+/// Sorts a reqwest error into a category with a hint a developer can act on.
+fn classify(err: &reqwest::Error, causes: &[String]) -> (String, Option<String>) {
+    let all = causes.join(" | ").to_ascii_lowercase();
+    let has = |needle: &str| all.contains(needle);
+    let (kind, hint) = if err.is_timeout() {
+        ("Timeout", format!("No response within {} s.", REQUEST_TIMEOUT.as_secs()))
+    } else if has("unknownissuer") || has("unknown issuer") || has("self signed") || has("self-signed") {
+        ("TLS", "The server's certificate is not signed by a trusted authority (self-signed or a private CA). Install that CA in Windows, or use http for local testing.".to_string())
+    } else if has("notvalidforname") || has("not valid for name") || has("certificate is not valid for") {
+        ("TLS", "The certificate does not cover this host name. Check the URL's host.".to_string())
+    } else if has("expired") && (has("certificate") || has("cert")) {
+        ("TLS", "The server's certificate has expired.".to_string())
+    } else if has("certificate") || has("tls") || has("handshake") || has("ssl") || has("alert") {
+        ("TLS", "The secure connection could not be set up. If the server speaks plain HTTP, use http://.".to_string())
+    } else if has("dns error") || has("failed to lookup") || has("no such host") || has("name or service not known") {
+        ("DNS", "The host name could not be found. Check for typos, or that you are on the right network or VPN.".to_string())
+    } else if has("connection refused") || has("actively refused") || has("os error 10061") {
+        ("Connection", "Nothing accepted the connection on that host and port. Is the server running?".to_string())
+    } else if has("connection reset") || has("os error 10054") || has("connection closed") {
+        ("Connection", "The server closed the connection. It may have crashed or rejected the request.".to_string())
+    } else if err.is_redirect() {
+        ("Redirect", format!("Stopped after {MAX_REDIRECTS} redirects. The server may redirect in a loop."))
+    } else if err.is_connect() {
+        ("Connection", "Could not connect to the server.".to_string())
+    } else if err.is_body() || err.is_decode() {
+        ("Response", "The response could not be read completely.".to_string())
+    } else if err.is_builder() {
+        ("Setup", "The request could not be built. Check the URL and headers.".to_string())
+    } else {
+        ("Network", String::new())
+    };
+    (kind.to_string(), (!hint.is_empty()).then_some(hint))
+}
 
-    let method = reqwest::Method::from_bytes(method.as_bytes())
-        .map_err(|e| format!("Invalid method: {e}"))?;
-
-    let mut request = client.request(method, url);
-    for header in input.headers.iter().filter(|h| !h.key.trim().is_empty()) {
-        request = request.header(header.key.trim(), header.value.as_str());
+fn failure_from(
+    err: &reqwest::Error,
+    sent: &SentRequest,
+    redirects: &Arc<Mutex<Vec<Redirect>>>,
+    started: Instant,
+) -> SendFailure {
+    let causes = error_causes(err);
+    let (kind, hint) = classify(err, &causes);
+    // The last cause is usually the most specific one (for example "invalid peer certificate: UnknownIssuer").
+    let detail = causes.last().cloned().unwrap_or_else(|| err.to_string());
+    SendFailure {
+        message: format!("{kind} error: {detail}"),
+        kind,
+        hint,
+        causes,
+        sent: Some(sent.clone()),
+        redirects: redirects.lock().map(|r| r.clone()).unwrap_or_default(),
+        duration_ms: started.elapsed().as_millis() as u64,
     }
-    if let Some(body) = input.body.filter(|b| !b.is_empty()) {
-        request = request.body(body);
-    }
+}
 
-    let started = Instant::now();
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("Request failed: {e}"))?;
-
-    let status = response.status();
-    let headers = response
-        .headers()
+fn header_list(headers: &reqwest::header::HeaderMap) -> Vec<KeyValue> {
+    headers
         .iter()
         .map(|(name, value)| KeyValue {
             key: name.to_string(),
             value: value.to_str().unwrap_or("<non-text value>").to_string(),
         })
-        .collect();
+        .collect()
+}
+
+/// Sends one HTTP request from the desktop app and returns the response, or a detailed failure.
+///
+/// This uses a separate client with no Fiberline session cookies, so credentials for the
+/// API under test never leak to Fiberline and the Fiberline session never leaks to other hosts.
+/// Certificates are always checked strictly here, also in development builds.
+#[tauri::command]
+async fn send_request(input: SendRequestInput) -> Result<SendResponse, SendFailure> {
+    let method = input.method.trim().to_ascii_uppercase();
+    if !ALLOWED_METHODS.contains(&method.as_str()) {
+        return Err(SendFailure::setup(format!("Unsupported method: {method}")));
+    }
+
+    let url = reqwest::Url::parse(input.url.trim()).map_err(|e| SendFailure::setup(format!("Invalid URL: {e}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(SendFailure::setup("Only http and https URLs are supported."));
+    }
+
+    // Each redirect is recorded for the console.
+    let redirects: Arc<Mutex<Vec<Redirect>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = redirects.clone();
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        let from = attempt.previous().last().map(|u| u.to_string()).unwrap_or_default();
+        if let Ok(mut list) = seen.lock() {
+            list.push(Redirect { status: attempt.status().as_u16(), from, to: attempt.url().to_string() });
+        }
+        if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(policy)
+        .build()
+        .map_err(|e| SendFailure::setup(format!("Could not create HTTP client: {e}")))?;
+
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|e| SendFailure::setup(format!("Invalid method: {e}")))?;
+
+    let mut builder = client.request(method, url);
+    let has = |name: &str| input.headers.iter().any(|h| h.key.trim().eq_ignore_ascii_case(name));
+    for header in input.headers.iter().filter(|h| !h.key.trim().is_empty()) {
+        builder = builder.header(header.key.trim(), header.value.as_str());
+    }
+    // Defaults most clients send, unless the request sets its own.
+    if !has("user-agent") {
+        builder = builder.header(reqwest::header::USER_AGENT, USER_AGENT_VALUE);
+    }
+    if !has("accept") {
+        builder = builder.header(reqwest::header::ACCEPT, "*/*");
+    }
+    if let Some(body) = input.body.filter(|b| !b.is_empty()) {
+        builder = builder.body(body);
+    }
+
+    let request = builder.build().map_err(|e| {
+        let causes = error_causes(&e);
+        SendFailure { causes, ..SendFailure::setup(format!("The request could not be built: {e}")) }
+    })?;
+    let mut sent_headers = header_list(request.headers());
+    if let Some(host) = request.url().host_str() {
+        let host = match request.url().port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_string(),
+        };
+        sent_headers.insert(0, KeyValue { key: "host".to_string(), value: host });
+    }
+    if let Some(len) = request.body().and_then(|b| b.as_bytes()).map(<[u8]>::len) {
+        sent_headers.push(KeyValue { key: "content-length".to_string(), value: len.to_string() });
+    }
+    let sent = SentRequest {
+        method: request.method().to_string(),
+        url: request.url().to_string(),
+        headers: sent_headers,
+    };
+
+    let started = Instant::now();
+    let response = client
+        .execute(request)
+        .await
+        .map_err(|e| failure_from(&e, &sent, &redirects, started))?;
+
+    let status = response.status();
+    let headers = header_list(response.headers());
+    let final_url = response.url().to_string();
+    let http_version = format!("{:?}", response.version());
+    let remote_addr = response.remote_addr().map(|a| a.to_string());
 
     let bytes = response
         .bytes()
         .await
-        .map_err(|e| format!("Could not read response body: {e}"))?;
+        .map_err(|e| failure_from(&e, &sent, &redirects, started))?;
 
     Ok(SendResponse {
         status: status.as_u16(),
@@ -279,19 +775,46 @@ async fn send_request(input: SendRequestInput) -> Result<SendResponse, String> {
         body: String::from_utf8_lossy(&bytes).into_owned(),
         duration_ms: started.elapsed().as_millis() as u64,
         size_bytes: bytes.len(),
+        sent,
+        final_url,
+        http_version,
+        remote_addr,
+        redirects: redirects.lock().map(|r| r.clone()).unwrap_or_default(),
     })
 }
 
 fn main() {
+    let api_base = env_url("FIBERLINE_API_URL", "https://api.fiberline.localhost");
     let state = AppState {
-        api_base: env_url("FIBERLINE_API_URL", "https://api.fiberline.localhost"),
+        session: Mutex::new(build_session(&api_base).expect("could not create the HTTP client")),
+        api_base,
         auth_base: env_url("FIBERLINE_AUTH_URL", "https://auth.fiberline.localhost"),
-        session: Mutex::new(new_session_client().expect("could not create the HTTP client")),
+        user: Mutex::new(None),
+        instance: Mutex::new(None),
     };
 
     tauri::Builder::default()
         .manage(state)
-        .invoke_handler(tauri::generate_handler![login, logout, api_call, send_request])
+        .setup(|app| {
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                let instance = claim_slot(&dir);
+                let state = app.state::<AppState>();
+                let mut guard = state.instance.lock().expect("instance lock");
+                *guard = instance;
+                drop(guard);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            login,
+            logout,
+            restore_session,
+            remembered_accounts,
+            use_account,
+            forget_remembered,
+            api_call,
+            send_request
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Fiberline");
 }

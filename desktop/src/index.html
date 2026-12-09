@@ -8,12 +8,30 @@
     <script src="app.js" defer></script>
   </head>
   <body>
+    <!-- Own titlebar: the window has no system decorations. -->
+    <header class="titlebar" data-tauri-drag-region>
+      <button id="app-menu-btn" class="titlebar-btn" type="button" aria-haspopup="menu" aria-label="Menu" title="Menu"></button>
+      <div class="titlebar-brand" data-tauri-drag-region>
+        <div class="workspace-icon" data-tauri-drag-region>F</div>
+        <span data-tauri-drag-region>Fiberline</span>
+      </div>
+      <div class="titlebar-fill" data-tauri-drag-region></div>
+      <button id="theme-btn" class="titlebar-btn" type="button" aria-label="Toggle dark mode" title="Toggle dark mode"></button>
+      <button id="avatar-btn" class="avatar-btn hidden" type="button" aria-haspopup="menu" aria-label="Account"></button>
+      <div class="window-controls">
+        <button id="win-min" class="win-btn" type="button" aria-label="Minimise" title="Minimise"></button>
+        <button id="win-max" class="win-btn" type="button" aria-label="Maximise" title="Maximise"></button>
+        <button id="win-close" class="win-btn close" type="button" aria-label="Close" title="Close"></button>
+      </div>
+    </header>
+
     <!-- Sign-in -->
     <div id="login-view" class="login-view hidden">
       <form class="login-card" id="login-form">
         <div class="workspace-icon big">F</div>
         <h1>Sign in to Fiberline</h1>
         <p class="muted">Use your company account.</p>
+        <div id="login-accounts" class="login-accounts hidden"></div>
         <label class="field">
           <span class="field-label">Username</span>
           <input id="login-user" class="kv-input" autocomplete="username" required />
@@ -21,6 +39,10 @@
         <label class="field">
           <span class="field-label">Password</span>
           <input id="login-pass" class="kv-input" type="password" autocomplete="current-password" required />
+        </label>
+        <label class="remember">
+          <input id="login-remember" type="checkbox" checked />
+          <span>Keep me signed in on this computer</span>
         </label>
         <div id="login-error" class="error-text"></div>
         <button id="login-btn" class="btn-primary wide" type="submit">Sign in</button>
@@ -31,22 +53,16 @@
     <div id="app-view" class="app hidden">
       <aside class="sidebar">
         <div class="workspace">
-          <div class="workspace-icon">F</div>
-          <select id="workspace-select" class="select grow" aria-label="Workspace"></select>
-        </div>
-        <div class="sidebar-actions">
-          <button id="new-workspace" class="add-row" type="button">+ Workspace</button>
-          <button id="share-btn" class="add-row" type="button">Share</button>
+          <button id="workspace-picker" class="ws-picker grow" type="button" aria-haspopup="listbox" aria-label="Workspace">
+            <span id="workspace-name" class="grow-text">No workspace</span>
+            <span class="caret">▾</span>
+          </button>
+          <button id="new-btn" class="btn-secondary btn-small" type="button" title="New (Ctrl+N)">+ New</button>
         </div>
         <div class="section-row">
           <span class="section-title">Collections</span>
-          <button id="new-collection" class="add-row" type="button">+ New</button>
         </div>
         <div id="collection-list"></div>
-        <div class="sidebar-footer">
-          <span id="whoami" class="muted"></span>
-          <button id="logout" class="add-row" type="button">Sign out</button>
-        </div>
       </aside>
 
       <main class="main">
@@ -54,10 +70,15 @@
           <div class="breadcrumb" id="breadcrumb"></div>
           <div class="topbar-actions">
             <select id="env-select" class="select" aria-label="Environment"></select>
-            <button id="vars-btn" class="add-row" type="button">Variables</button>
+            <button id="vars-btn" class="add-row" type="button" title="Environments and variables">Environments</button>
           </div>
         </header>
 
+        <section id="env-page" class="env-page hidden" aria-label="Environments and variables"></section>
+        <section id="admin-page" class="env-page admin-page hidden" aria-label="Users and roles"></section>
+
+        <div id="request-view" class="request-view">
+        <div id="saved-banner" class="saved-banner hidden"></div>
         <div id="readonly-note" class="readonly-note hidden">You have read-only access to this collection.</div>
 
         <section class="request-bar">
@@ -71,9 +92,7 @@
         <div class="save-row">
           <input id="req-name" class="kv-input req-name" aria-label="Request name" spellcheck="false" />
           <select id="folder-select" class="select" aria-label="Folder"></select>
-          <button id="save-request" class="btn-secondary" type="button">Save</button>
-          <button id="new-request" class="btn-secondary" type="button">+ Request</button>
-          <button id="new-folder" class="btn-secondary" type="button">+ Folder</button>
+          <span id="save-state" class="save-state" aria-live="polite"></span>
           <button id="delete-request" class="danger-link" type="button">Delete</button>
         </div>
 
@@ -89,7 +108,15 @@
           </div>
           <div class="response-body" id="response-body"></div>
         </section>
+        </div>
       </main>
+
+      <section id="console-panel" class="console-panel hidden" aria-label="Console"></section>
+      <footer class="statusbar">
+        <button id="console-btn" class="status-btn" type="button" title="Console (Ctrl+Alt+C)" aria-pressed="false">
+          Console <span id="console-badge" class="console-badge hidden"></span>
+        </button>
+      </footer>
     </div>
 
     <div id="dialog-root"></div>
