@@ -1580,3 +1580,16 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .snip-secrets { padding: 2px 0; }
 .snip-note { font-size: 12px; margin: 0; }
 .snip-note.warn { color: var(--warn); }
+
+/* Workspace settings */
+.ws-row { grid-template-columns: 28px minmax(200px, 3fr) 110px 100px; }
+.ws-card { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; padding: 16px; border: 1px solid var(--border); border-radius: 8px; }
+.ws-card h3, .ws-heading { margin: 0; font-size: 15px; font-weight: 600; }
+.ws-card p { margin: 0; max-width: 640px; }
+.ws-heading { margin-top: 8px; }
+.seg-group { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg { background: transparent; border: 0; padding: 6px 16px; color: var(--text); cursor: pointer; font: inherit; }
+.seg + .seg { border-left: 1px solid var(--border); }
+.seg:hover:not(:disabled):not(.active) { background: var(--bg-hover); }
+.seg.active { background: var(--bg-hover); font-weight: 600; }
+.seg:disabled { cursor: default; opacity: 0.6; }

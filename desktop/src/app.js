@@ -2160,14 +2160,18 @@
     };
 
     function drawFooter() {
+      const pub =
+        st.scope.key === "workspace" && S.workspace.visibility === "public"
+          ? "This workspace is public: everyone can edit it, listed here or not. "
+          : "";
       if (!canShare()) {
-        note.textContent = "You can see who has access. Editors and admins can share.";
+        note.textContent = pub + "You can see who has access. Editors and admins can share.";
         footer.replaceChildren();
         return;
       }
-      note.textContent = isAdmin()
-        ? ""
-        : "As an editor you can add people and raise them up to editor. Ask an admin to lower or remove access.";
+      note.textContent =
+        pub +
+        (isAdmin() ? "" : "As an editor you can add people and raise them up to editor. Ask an admin to lower or remove access.");
       const n = st.selected.size;
       const roles = isAdmin() ? ROLES : ROLES.filter((r) => r !== "admin");
       if (!roles.includes(st.role)) st.role = "viewer";
@@ -2735,6 +2739,220 @@
   const activeDraft = () => (S.savedView ? S.savedView.draft : S.draft);
   const viewRO = () => !!S.savedView || isRO();
 
+  // ---------- Workspace settings: visibility and sharing ----------
+
+  const VISIBILITY_HELP = {
+    public:
+      "Everyone in the organisation, including people who join later, can open and edit this workspace and see its secret variable values. Nobody gets admin or can delete it.",
+    private: "Only the people it is shared with can open it.",
+  };
+
+  async function openWorkspaceSettings() {
+    if (!S.workspace || S.workspace.shared_only) return toast("Open a workspace first.", "error");
+    if (S.page === "request" && !(await leaveDraft())) return;
+    S.page = "wsettings";
+    S.wsPage = S.wsPage || { query: "", filter: "all", selected: new Set(), busy: false };
+    S.wsPage.selected = new Set();
+    renderAll();
+    try {
+      S.workspaces = await api("GET", "/api/workspaces/");
+      const fresh = S.workspaces.find((w) => w.id === S.workspace.id);
+      if (fresh) S.workspace = fresh;
+    } catch (err) {
+      toast(errText(err), "error");
+    }
+    renderWorkspaceSettings();
+  }
+
+  function closeWorkspaceSettings() {
+    S.page = "request";
+    renderAll();
+  }
+
+  async function setVisibility(ids, visibility) {
+    const W = S.wsPage;
+    W.busy = true;
+    renderWorkspaceSettings();
+    try {
+      const result = await api("POST", "/api/workspaces/visibility/", { ids, visibility });
+      S.workspaces = await api("GET", "/api/workspaces/");
+      const fresh = S.workspaces.find((w) => S.workspace && w.id === S.workspace.id);
+      if (fresh) S.workspace = fresh;
+      W.selected = new Set();
+      toast(`${result.changed} workspace${result.changed === 1 ? "" : "s"} now ${visibility}.`, "ok");
+    } finally {
+      W.busy = false;
+      renderAll();
+    }
+  }
+
+  async function confirmVisibility(ids, visibility) {
+    const what = ids.length === 1 ? "this workspace" : `${ids.length} workspaces`;
+    const ok =
+      visibility === "public"
+        ? await confirmAction(`Make ${what} public? ${VISIBILITY_HELP.public}`, "Make public")
+        : await confirmAction(`Make ${what} private? People who only have access because it is public will lose it.`, "Make private");
+    if (ok) await setVisibility(ids, visibility);
+  }
+
+  function renderWorkspaceSettings() {
+    const page = $("wsettings-page");
+    if (S.page !== "wsettings" || !S.workspace) {
+      page.replaceChildren();
+      return;
+    }
+    const W = S.wsPage;
+    const ws = S.workspace;
+    const isOwner = ws.role === "admin";
+
+    const segment = (value, label) =>
+      el(
+        "button",
+        {
+          class: "seg" + (ws.visibility === value ? " active" : ""),
+          type: "button",
+          disabled: !isOwner || W.busy,
+          "aria-pressed": ws.visibility === value,
+          onclick: () => ws.visibility !== value && run(() => confirmVisibility([ws.id], value)),
+        },
+        label,
+      );
+    const current = el(
+      "div",
+      { class: "ws-card" },
+      el("h3", {}, ws.name),
+      el("div", { class: "seg-group", role: "group", "aria-label": "Visibility" }, segment("private", "Private"), segment("public", "Public")),
+      el("p", { class: "muted" }, VISIBILITY_HELP[ws.visibility]),
+      isOwner ? null : el("p", { class: "muted" }, "Only a workspace admin can change this."),
+      el(
+        "div",
+        { class: "row-actions" },
+        el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => openShare("workspace") }, "Share with people…"),
+      ),
+    );
+
+    const q = W.query.trim().toLowerCase();
+    const listed = S.workspaces.filter((w) => !w.shared_only);
+    const shown = listed.filter((w) => (W.filter === "all" || w.visibility === W.filter) && (!q || w.name.toLowerCase().includes(q)));
+    const selectable = shown.filter((w) => w.role === "admin");
+    const picked = [...W.selected].filter((id) => listed.some((w) => w.id === id));
+    const publicCount = listed.filter((w) => w.visibility === "public").length;
+
+    const search = el("input", {
+      class: "kv-input admin-search",
+      type: "search",
+      placeholder: "Search workspaces",
+      value: W.query,
+      spellcheck: false,
+      oninput: (e) => {
+        W.query = e.target.value;
+        const pos = e.target.selectionStart;
+        renderWorkspaceSettings();
+        const again = $("wsettings-page").querySelector(".admin-search");
+        again.focus();
+        again.setSelectionRange(pos, pos);
+      },
+    });
+    const filter = el(
+      "select",
+      {
+        class: "select",
+        "aria-label": "Show",
+        onchange: (e) => {
+          W.filter = e.target.value;
+          renderWorkspaceSettings();
+        },
+      },
+      ...[
+        ["all", "All"],
+        ["public", "Public"],
+        ["private", "Private"],
+      ].map(([v, l]) => el("option", { value: v, selected: W.filter === v }, l)),
+    );
+    const bulk = (visibility, label) =>
+      el(
+        "button",
+        {
+          class: visibility === "public" ? "btn-primary btn-small" : "btn-secondary btn-small",
+          type: "button",
+          disabled: !picked.length || W.busy,
+          onclick: () => run(() => confirmVisibility(picked, visibility)),
+        },
+        `${label}${picked.length ? ` (${picked.length})` : ""}`,
+      );
+
+    const allBox = el("input", {
+      type: "checkbox",
+      class: "kv-check",
+      "aria-label": "Select all shown",
+      checked: selectable.length > 0 && selectable.every((w) => W.selected.has(w.id)),
+      disabled: !selectable.length,
+      onchange: (e) => {
+        selectable.forEach((w) => (e.target.checked ? W.selected.add(w.id) : W.selected.delete(w.id)));
+        renderWorkspaceSettings();
+      },
+    });
+    const row = (w) =>
+      el(
+        "div",
+        { class: "admin-row ws-row", role: "row" },
+        el("input", {
+          type: "checkbox",
+          class: "kv-check",
+          "aria-label": `Select ${w.name}`,
+          checked: W.selected.has(w.id),
+          disabled: w.role !== "admin",
+          title: w.role === "admin" ? "" : "Only a workspace admin can change this.",
+          onchange: (e) => {
+            if (e.target.checked) W.selected.add(w.id);
+            else W.selected.delete(w.id);
+            renderWorkspaceSettings();
+          },
+        }),
+        el("span", { title: w.name }, w.name),
+        el("span", { class: "status-pill " + (w.visibility === "public" ? "on" : "off") }, w.visibility === "public" ? "Public" : "Private"),
+        el("span", { class: "muted" }, ROLE_NAMES[w.role] || "None"),
+      );
+    const table = el(
+      "div",
+      { class: "admin-table", role: "table" },
+      el(
+        "div",
+        { class: "admin-row ws-row admin-head", role: "row" },
+        allBox,
+        ...["Workspace", "Visibility", "Your role"].map((t) => el("span", { role: "columnheader" }, t)),
+      ),
+      ...shown.map(row),
+      shown.length ? null : el("p", { class: "muted admin-empty" }, "No workspace matches."),
+    );
+
+    page.replaceChildren(
+      el(
+        "div",
+        { class: "env-page-head" },
+        el("h2", {}, "Workspace settings"),
+        el("div", { class: "row-actions" }, el("button", { class: "btn-secondary btn-small", type: "button", onclick: closeWorkspaceSettings }, "Back to requests")),
+      ),
+      el(
+        "div",
+        { class: "admin-body" },
+        current,
+        el("h3", { class: "ws-heading" }, "All workspaces"),
+        el(
+          "div",
+          { class: "admin-toolbar" },
+          search,
+          filter,
+          el("span", { class: "muted" }, `${publicCount} public of ${listed.length}`),
+          el("span", { class: "grow-text" }),
+          bulk("public", "Make public"),
+          bulk("private", "Make private"),
+        ),
+        table,
+      ),
+    );
+  }
+
   // ---------- Users and roles (admins only) ----------
 
   const ROLE_NAMES = { admin: "Admin", editor: "Editor", viewer: "Viewer" };
@@ -2748,6 +2966,7 @@
     "user.update": "changed user",
     "user.delete": "deleted user",
     "user.reset_password": "reset the password of",
+    "workspace.visibility": "changed visibility of",
     "access.revoke_workspace": "removed workspace access of",
     "access.revoke_collection": "removed collection access of",
     "password.change": "changed their password",
@@ -3260,9 +3479,11 @@
     saveLastPlace();
     $("env-page").classList.toggle("hidden", S.page !== "env");
     $("admin-page").classList.toggle("hidden", S.page !== "admin");
+    $("wsettings-page").classList.toggle("hidden", S.page !== "wsettings");
     $("request-view").classList.toggle("hidden", S.page !== "request");
     renderEnvPage();
     renderAdminPage();
+    renderWorkspaceSettings();
     renderSidebar();
     renderHeader();
     renderSelectors();
@@ -4793,6 +5014,7 @@
         { label: "New…", hint: "Ctrl+N", disabled: !signedIn || !S.workspace, action: openNewDialog },
         { label: "Environments and variables", disabled: !signedIn || !S.workspace, action: openEnvironmentsPage },
         { label: "Share workspace…", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: () => openShare("workspace") },
+        { label: "Workspace settings", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: openWorkspaceSettings },
         { label: "Console", hint: "Ctrl+Alt+C", disabled: !signedIn, action: () => toggleConsole() },
         { label: "Certificate exceptions…", action: openTlsExceptions },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
