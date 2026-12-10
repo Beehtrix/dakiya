@@ -198,6 +198,18 @@ class RequestAndFolderTests(ApiTestBase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_binary_body_keeps_one_file_row(self):
+        response = self.post(
+            "/api/requests/",
+            self.editor,
+            {"collection": self.collection.id, "name": "Bin", "url": "https://x", "body_type": "binary",
+             "body_fields": [{"key": "file", "value": "", "enabled": True, "type": "file", "src": "C:\\data\\a.bin"}]},
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        body = response.json()
+        self.assertEqual(body["body_type"], "binary")
+        self.assertEqual(body["body_fields"][0]["src"], "C:\\data\\a.bin")
+
     def test_new_request_with_blank_url_is_accepted(self):
         response = self.post(
             "/api/requests/",
