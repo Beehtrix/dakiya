@@ -4,22 +4,17 @@ Desktop app for Fiberline, the internal API client. Rust and Tauri v2, Windows f
 
 ## Status
 
-Scaffold only. The UI shell and the request command work. Sign-in, workspace sync and the updater are not built yet.
+The MVP is built: sign-in through Authelia, workspaces, collections and folders, requests with every body type (none, raw, x-www-form-urlencoded, form-data, binary), variables and environments, sharing, user admin, console, a code snippet sidebar and over-the-air updates. See [HANDOFF.md](../HANDOFF.md) for details and what is not yet checked.
 
-Working now:
-- Request builder: method, URL, query params, headers, body (none, raw, x-www-form-urlencoded), auth (none, bearer, basic).
-- Response viewer: body with JSON pretty-print, and headers.
-- `send_request` command in Rust (http and https only, 30 s timeout).
-
-Not yet:
-- Form-data uploads, binary bodies, collection variables and environments.
-- Login through Authelia, and sync with `fiberline-backend`.
-- Auto-update (`tauri-plugin-updater`). Needs the signing key from `fiberline-release`.
+- **Code snippets:** the `</>` button beside Send opens a sidebar with the request as cURL, Node.js (fetch), Python (requests) or Bash. Secret variables and Auth credentials show as `YOUR_...` placeholders unless "Include secret values" is ticked.
+- **Updates:** release builds check the signed feed in the public `fiberline-downloads` repo after sign-in. Menu > Check for updates. Dev builds never update. Releases are made by `fiberline-release`.
 
 ## Layout
 
 ```
 src/                 Frontend: plain HTML, CSS and JS (no bundler)
+  snippets.js        Code snippet generators (pure functions, tested in Node)
+tests/               `node tests/snippets.test.js`
 src-tauri/           Rust backend (Tauri v2)
   src/main.rs        Commands, including send_request
   tauri.conf.json    App config, window, CSP, bundle

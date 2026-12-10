@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Fiberline</title>
     <link rel="stylesheet" href="styles.css" />
+    <script src="snippets.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -88,6 +89,7 @@
             <input id="url" class="url-input" type="text" placeholder="https://api.example.com/resource or {{baseUrl}}/resource" spellcheck="false" autocomplete="off" aria-label="Request URL" />
           </div>
           <button id="send" class="btn-primary" type="button">Send</button>
+          <button id="code-btn" class="btn-secondary code-btn" type="button" title="Code snippet (cURL, Node.js, Python, Bash)" aria-pressed="false">&lt;/&gt;</button>
         </section>
 
         <div class="save-row">
@@ -111,6 +113,8 @@
         </section>
         </div>
       </main>
+
+      <aside id="snippet-panel" class="snippet-panel hidden" aria-label="Code snippet"></aside>
 
       <section id="console-panel" class="console-panel hidden" aria-label="Console"></section>
       <footer class="statusbar">

@@ -568,6 +568,7 @@
     renderSidebar();
     renderHeader();
     renderSaveState();
+    renderSnippet();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       flushSave().catch(() => {});
@@ -1619,8 +1620,7 @@
     parent.insertBefore(varField(url), next);
   }
 
-  function resolveDraft(d) {
-    const map = variableMap();
+  function resolveDraft(d, map = variableMap()) {
     const rows = (list) => list.map((r) => ({ ...r, key: substitute(r.key, map), value: substitute(r.value, map) }));
     return {
       ...d,
@@ -3269,6 +3269,7 @@
     renderRequestBar();
     renderRequestPanel();
     renderResponse();
+    renderSnippet();
     renderNotes();
     renderSaveState();
     renderTitlebar();
@@ -4284,6 +4285,135 @@
     }
   }
 
+  // ---------- Code snippets ----------
+  //
+  // A sidebar with the current request as cURL, Node.js, Python or Bash (snippets.js). It is built
+  // from the same request the Send button builds, so it matches what goes out. Secret variables and
+  // Auth credentials show as YOUR_... placeholders unless "Include secret values" is ticked; that
+  // choice is not remembered, so it is off again the next time the app starts.
+
+  const SNIP = {
+    open: localStorage.getItem("fl.snip.open") === "1",
+    lang: localStorage.getItem("fl.snip.lang") || "curl",
+    secrets: false,
+    mounted: false,
+    code: "",
+    codeBox: null,
+    note: null,
+  };
+
+  const placeholder = (name) => `YOUR_${String(name).replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()}`;
+
+  function snippetRequest(d) {
+    const hide = !SNIP.secrets;
+    const map = {};
+    for (const [key, v] of Object.entries(varLookup())) {
+      map[key] = v.value === MASK || (hide && v.secret) ? placeholder(key) : v.value;
+    }
+    const resolved = resolveDraft(d, map);
+    if (hide) {
+      const mask = (value, name) => (value ? placeholder(name) : "");
+      resolved.auth = {
+        token: mask(d.auth.token, "token"),
+        username: mask(d.auth.username, "username"),
+        password: mask(d.auth.password, "password"),
+      };
+    }
+    const request = buildRequest(resolved);
+    if (hide && d.authType === "basic") {
+      const i = request.headers.map((h) => h.key).lastIndexOf("Authorization");
+      if (i >= 0) request.headers[i].value = "Basic YOUR_BASE64_CREDENTIALS";
+    }
+    return request;
+  }
+
+  function mountSnippet() {
+    if (SNIP.mounted) return;
+    SNIP.mounted = true;
+    const langs = window.FiberlineSnippets.LANGUAGES;
+    if (!langs.some((l) => l.id === SNIP.lang)) SNIP.lang = langs[0].id;
+    SNIP.codeBox = el("div", { class: "snip-code" });
+    SNIP.note = el("p", { class: "muted snip-note" });
+    const select = el(
+      "select",
+      {
+        class: "select",
+        "aria-label": "Language",
+        onchange: (e) => {
+          SNIP.lang = e.target.value;
+          localStorage.setItem("fl.snip.lang", SNIP.lang);
+          renderSnippet();
+        },
+      },
+      langs.map((l) => el("option", { value: l.id, selected: l.id === SNIP.lang }, l.label)),
+    );
+    const copy = el(
+      "button",
+      {
+        class: "btn-secondary btn-small",
+        type: "button",
+        title: "Copy the snippet",
+        onclick: () => {
+          if (SNIP.code) copyText(SNIP.code).catch((err) => toast(errText(err), "error"));
+        },
+      },
+      icon("copy"),
+      " Copy",
+    );
+    const close = el("button", { class: "snip-close", type: "button", title: "Close", "aria-label": "Close code snippet", onclick: () => setSnippetOpen(false) }, icon("close"));
+    const secrets = el("input", {
+      type: "checkbox",
+      checked: SNIP.secrets,
+      onchange: (e) => {
+        SNIP.secrets = e.target.checked;
+        renderSnippet();
+      },
+    });
+    $("snippet-panel").replaceChildren(
+      el("div", { class: "snip-head" }, el("strong", { class: "grow-text" }, "Code snippet"), close),
+      el("div", { class: "snip-tools" }, select, el("span", { class: "grow" }), copy),
+      SNIP.codeBox,
+      el("label", { class: "secret-toggle snip-secrets" }, secrets, "Include secret values"),
+      SNIP.note,
+    );
+  }
+
+  function setSnippetOpen(open) {
+    SNIP.open = open;
+    localStorage.setItem("fl.snip.open", open ? "1" : "0");
+    renderSnippet();
+  }
+
+  function renderSnippet() {
+    const draft = S.page === "request" ? activeDraft() : null;
+    const show = SNIP.open && !!draft;
+    $("code-btn").setAttribute("aria-pressed", String(SNIP.open));
+    $("code-btn").classList.toggle("on", SNIP.open);
+    $("snippet-panel").classList.toggle("hidden", !show);
+    $("app-view").classList.toggle("snip-open", show);
+    if (!show) return;
+    mountSnippet();
+
+    let code = "";
+    let problem = "";
+    try {
+      code = window.FiberlineSnippets.generate(SNIP.lang, snippetRequest(draft));
+    } catch (err) {
+      problem = errText(err);
+    }
+    SNIP.code = code;
+    const lines = code ? code.replace(/\n$/, "").split("\n") : [];
+    SNIP.codeBox.replaceChildren(
+      ...(problem
+        ? [el("p", { class: "muted" }, problem)]
+        : lines.map((line, i) => el("div", { class: "snip-line", "data-n": String(i + 1) }, line === "" ? " " : line))),
+    );
+    SNIP.note.textContent = SNIP.secrets
+      ? "Contains secret values. Do not paste it into chats or tickets."
+      : "Secret variables and Auth credentials are shown as YOUR_... placeholders.";
+    SNIP.note.classList.toggle("warn", SNIP.secrets);
+  }
+
   // ---------- Console: a log of every request sent from this window ----------
   //
   // Kept in memory only, never saved or sent anywhere, and cleared when the account changes.
@@ -5019,6 +5149,7 @@
     $("delete-request").onclick = () => run(deleteDraft);
     $("vars-btn").onclick = () => run(() => openEnvironmentsPage());
     $("send").onclick = () => run(send);
+    $("code-btn").onclick = () => setSnippetOpen(!SNIP.open);
     $("console-btn").onclick = () => toggleConsole();
 
     document.addEventListener("keydown", (e) => {

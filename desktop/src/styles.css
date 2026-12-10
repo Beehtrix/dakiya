@@ -1553,3 +1553,30 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .presence-tip-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .presence-tip .muted { margin-bottom: 4px; }
 .presence-tip .muted:last-child { margin-bottom: 0; }
+
+/* Code snippet sidebar */
+.code-btn { font-family: var(--mono); font-size: 12px; padding: 0 10px; flex: none; }
+.code-btn.on { background: var(--bg-hover); }
+.app.snip-open { grid-template-columns: 240px minmax(0, 1fr) clamp(300px, 34vw, 480px); }
+.snippet-panel {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; overflow: hidden;
+  padding: 12px 14px; border-left: 1px solid var(--border); background: var(--bg);
+}
+.snip-head { display: flex; align-items: center; gap: 8px; }
+.snip-close { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.snip-close:hover { background: var(--bg-hover); color: var(--text); }
+.snip-tools { display: flex; align-items: center; gap: 8px; }
+.snip-tools .select { height: 30px; }
+.snip-code {
+  flex: 1; min-height: 120px; overflow: auto; padding: 10px 0; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-subtle);
+}
+.snip-code > .muted { padding: 0 12px; }
+.snip-line {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr); font: 12.5px/1.6 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 12px;
+}
+.snip-line::before { content: attr(data-n); color: var(--text-faint); text-align: right; padding-right: 10px; user-select: none; }
+.snip-secrets { padding: 2px 0; }
+.snip-note { font-size: 12px; margin: 0; }
+.snip-note.warn { color: var(--warn); }
