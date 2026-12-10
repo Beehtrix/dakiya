@@ -4667,6 +4667,7 @@
         { label: "Certificate exceptions…", action: openTlsExceptions },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
         { label: "Check for updates…", action: () => checkForUpdates(true) },
+        { label: appVersion ? `Fiberline ${appVersion}` : "Fiberline", disabled: true },
         "-",
         { label: "Light theme", checked: pref === "light", action: () => setTheme("light") },
         { label: "Dark theme", checked: pref === "dark", action: () => setTheme("dark") },
@@ -5066,6 +5067,11 @@
 
   // ---------- Updates ----------
   // The Rust side checks the signed feed and installs. Development builds always report "up to date".
+
+  // Shown at the bottom of the app menu, so it is clear which version is running.
+  let appVersion = "";
+  const app = window.__TAURI__ && window.__TAURI__.app;
+  if (app && app.getVersion) app.getVersion().then((v) => (appVersion = v)).catch(() => {});
 
   let updateChecked = false;
   let updateBusy = false;
