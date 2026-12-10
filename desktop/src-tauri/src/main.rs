@@ -536,6 +536,8 @@ struct SendRequestInput {
     body: Option<String>,
     /// Form-data parts. When present, `body` is ignored.
     form: Option<Vec<FormPart>>,
+    /// Path of a file sent as the whole body (binary). When present, `body` is ignored.
+    file: Option<String>,
     /// Skip certificate checks. The UI sets it only for hosts the user added as exceptions
     /// on this computer; it is never part of a saved or shared request.
     #[serde(default)]
@@ -745,6 +747,11 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
         None => None,
     };
 
+    let binary = match input.file.as_deref() {
+        Some(src) => Some(read_body_file(&state, src).await.map_err(SendFailure::setup)?),
+        None => None,
+    };
+
     let mut builder = client.request(method, url);
     let has = |name: &str| input.headers.iter().any(|h| h.key.trim().eq_ignore_ascii_case(name));
     for header in input.headers.iter().filter(|h| !h.key.trim().is_empty()) {
@@ -761,7 +768,12 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
     if !has("accept") {
         builder = builder.header(reqwest::header::ACCEPT, "*/*");
     }
-    if let Some(form) = form {
+    if let Some((bytes, name)) = binary {
+        if !has("content-type") {
+            builder = builder.header(reqwest::header::CONTENT_TYPE, mime_for(&name));
+        }
+        builder = builder.body(bytes);
+    } else if let Some(form) = form {
         builder = builder.multipart(form);
     } else if let Some(body) = input.body.filter(|b| !b.is_empty()) {
         builder = builder.body(body);
@@ -909,6 +921,29 @@ fn mime_for(name: &str) -> &'static str {
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         _ => "application/octet-stream",
     }
+}
+
+/// Reads the file for a binary body. Same rule as form-data: only files picked on this computer.
+async fn read_body_file(state: &AppState, src: &str) -> Result<(Vec<u8>, String), String> {
+    if src.trim().is_empty() {
+        return Err("Choose a file for the binary body.".into());
+    }
+    let shown = Path::new(src).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let approved: BTreeSet<String> = read_approved(state).into_iter().collect();
+    let path = match canonical(src) {
+        Some(p) if approved.contains(&p) => p,
+        Some(_) => return Err(format!("\"{shown}\" was not chosen on this computer. Choose the file again to send it.")),
+        None => return Err(format!("File not found: {src}. Choose it again.")),
+    };
+    let size = std::fs::metadata(&path).map_err(|e| format!("Cannot read \"{shown}\": {e}"))?.len();
+    if size > MAX_UPLOAD_BYTES {
+        return Err(format!("The file can be at most {} MB.", MAX_UPLOAD_BYTES / 1024 / 1024));
+    }
+    let bytes = tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("Cannot read \"{shown}\": {e}"))?;
+    Ok((bytes, shown))
 }
 
 async fn build_form(state: &AppState, parts: Vec<FormPart>) -> Result<reqwest::multipart::Form, String> {

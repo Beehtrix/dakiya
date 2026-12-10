@@ -7,6 +7,7 @@
     raw: "Raw (JSON or text)",
     "x-www-form-urlencoded": "x-www-form-urlencoded",
     "form-data": "Form data",
+    binary: "Binary (single file)",
   };
   const AUTH_TYPES = { none: "No auth", bearer: "Bearer token", basic: "Basic auth" };
   const ROLES = ["viewer", "editor", "admin"];
@@ -3901,6 +3902,17 @@
       editor = kvTable(d.bodyFields, "Add field");
     } else if (d.bodyType === "form-data") {
       editor = kvTable(d.bodyFields, "Add field", { files: true });
+    } else if (d.bodyType === "binary") {
+      // One file row, kept in bodyFields like a form-data file.
+      if (!d.bodyFields.length || d.bodyFields[0].type !== "file") {
+        d.bodyFields = [{ key: "file", value: "", enabled: true, type: "file", src: "" }];
+      }
+      editor = el(
+        "div",
+        { class: "binary-body" },
+        fileButton(d.bodyFields[0], ro),
+        el("p", { class: "muted" }, "The file is sent as the whole body. Content-Type is set from the file type unless you add the header yourself."),
+      );
     } else {
       editor = el("p", { class: "muted" }, "This request has no body.");
     }
@@ -4135,6 +4147,10 @@
       }
       // Content-Type with the boundary is set when the body is built.
       return { method: d.method, url: url.toString(), headers, body: null, form };
+    } else if (d.bodyType === "binary") {
+      const f = d.bodyFields.find((r) => r.type === "file");
+      if (!f || !f.src) throw new Error("Choose a file for the binary body.");
+      return { method: d.method, url: url.toString(), headers, body: null, file: f.src };
     }
 
     return { method: d.method, url: url.toString(), headers, body };
