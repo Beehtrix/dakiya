@@ -7,7 +7,7 @@ Effective role on a collection = the higher of:
 
 from django.db.models import Q
 
-from .models import Collection, CollectionMember, Role, Workspace, WorkspaceMember
+from .models import Collection, CollectionMember, Role, Visibility, Workspace, WorkspaceMember
 
 ROLE_RANK = {Role.VIEWER: 1, Role.EDITOR: 2, Role.ADMIN: 3}
 
@@ -24,7 +24,11 @@ def workspace_role(user, workspace_id: int) -> Role | None:
         .values_list("role", flat=True)
         .first()
     )
-    return _as_role(value)
+    role = _as_role(value)
+    if role is None or role == Role.VIEWER:
+        if Workspace.objects.filter(pk=workspace_id, visibility=Visibility.PUBLIC).exists():
+            return Role.EDITOR
+    return role
 
 
 def collection_role(user, collection: Collection) -> Role | None:
@@ -45,21 +49,23 @@ def has_at_least(role: Role | None, minimum: Role) -> bool:
 
 
 def visible_workspaces(user):
-    """Workspaces the user is a member of. Collection-only shares do not reveal the workspace."""
-    return Workspace.objects.filter(members__user=user).distinct()
+    """Workspaces the user is a member of, and public ones. Collection-only shares do not reveal the workspace."""
+    return Workspace.objects.filter(Q(members__user=user) | Q(visibility=Visibility.PUBLIC)).distinct()
 
 
 def listed_workspaces(user):
     """Workspaces shown in the user's workspace list: those they are a member of, and those
     holding a collection shared with them directly. The second kind only reveals the
     workspace's name and the shared collections; members and environments stay hidden."""
-    return Workspace.objects.filter(Q(members__user=user) | Q(collections__members__user=user)).distinct()
+    return Workspace.objects.filter(
+        Q(members__user=user) | Q(collections__members__user=user) | Q(visibility=Visibility.PUBLIC)
+    ).distinct()
 
 
 def accessible_collections(user):
     """Collections reachable through workspace membership or a direct share."""
     return Collection.objects.filter(
-        Q(workspace__members__user=user) | Q(members__user=user)
+        Q(workspace__members__user=user) | Q(members__user=user) | Q(workspace__visibility=Visibility.PUBLIC)
     ).distinct()
 
 

@@ -5,6 +5,8 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
+from accounts.admin_api import audit
+
 from . import permissions, presence, sharing
 from .models import (
     ApiRequest,
@@ -15,6 +17,7 @@ from .models import (
     Role,
     SavedResponse,
     Variable,
+    Visibility,
     Workspace,
     WorkspaceMember,
 )
@@ -51,7 +54,10 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         self._require_admin(serializer.instance)
-        serializer.save()
+        before = serializer.instance.visibility
+        workspace = serializer.save()
+        if workspace.visibility != before:
+            audit(self.request, "workspace.visibility", workspace.name, {"visibility": workspace.visibility})
 
     def perform_destroy(self, instance):
         self._require_admin(instance)
@@ -60,6 +66,28 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
     def _require_admin(self, workspace):
         if not permissions.can_manage_workspace(self.request.user, workspace.id):
             raise PermissionDenied("Admin role required on this workspace.")
+
+    @action(detail=False, methods=["post"], url_path="visibility")
+    def set_visibility(self, request):
+        """Make several workspaces public or private at once. Needs admin on every one of them;
+        all or nothing. Body: {"ids": [...], "visibility": "public" | "private"}."""
+        ids = request.data.get("ids")
+        value = request.data.get("visibility")
+        if value not in Visibility.values:
+            raise ValidationError({"visibility": "Must be 'public' or 'private'."})
+        if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(i, int) for i in ids):
+            raise ValidationError({"ids": "Give 1 to 500 workspace ids."})
+        with transaction.atomic():
+            workspaces = list(Workspace.objects.select_for_update().filter(pk__in=ids))
+            if len(workspaces) != len(set(ids)):
+                raise NotFound("Some workspaces do not exist.")
+            blocked = [w.name for w in workspaces if not permissions.can_manage_workspace(request.user, w.id)]
+            if blocked:
+                raise PermissionDenied(f"Admin role required on: {', '.join(blocked[:5])}{' ...' if len(blocked) > 5 else ''}")
+            changed = [w for w in workspaces if w.visibility != value]
+            Workspace.objects.filter(pk__in=[w.id for w in changed]).update(visibility=value)
+            audit(request, "workspace.visibility", f"{len(changed)} workspaces", {"visibility": value, "ids": [w.id for w in changed][:50]})
+        return Response({"changed": len(changed), "visibility": value})
 
     @action(detail=True, methods=["get", "post"])
     def access(self, request, pk=None):

@@ -36,6 +36,13 @@ class AuthType(models.TextChoices):
     API_KEY = "api-key", "API key"
 
 
+class Visibility(models.TextChoices):
+    PRIVATE = "private", "Private"
+    # Everyone who signs in, including people who join later, can edit. They are not members:
+    # access follows the setting, so switching it back to private removes it at once.
+    PUBLIC = "public", "Public"
+
+
 class TimestampedModel(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -46,6 +53,7 @@ class TimestampedModel(models.Model):
 
 class Workspace(TimestampedModel):
     name = models.CharField(max_length=120)
+    visibility = models.CharField(max_length=10, choices=Visibility.choices, default=Visibility.PRIVATE)
     # Postman id this record was imported from. Lets a second import skip what already exists.
     import_source_id = models.CharField(max_length=100, blank=True, db_index=True)
     created_by = models.ForeignKey(
