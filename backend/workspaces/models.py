@@ -46,6 +46,8 @@ class TimestampedModel(models.Model):
 
 class Workspace(TimestampedModel):
     name = models.CharField(max_length=120)
+    # Postman id this record was imported from. Lets a second import skip what already exists.
+    import_source_id = models.CharField(max_length=100, blank=True, db_index=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -81,6 +83,8 @@ class Collection(TimestampedModel):
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="collections")
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True)
+    # Postman id this record was imported from. Lets a second import skip what already exists.
+    import_source_id = models.CharField(max_length=100, blank=True, db_index=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -165,6 +169,8 @@ class ApiRequest(TimestampedModel):
 class Environment(TimestampedModel):
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name="environments")
     name = models.CharField(max_length=120)
+    # Postman id this record was imported from. Lets a second import skip what already exists.
+    import_source_id = models.CharField(max_length=100, blank=True, db_index=True)
 
     class Meta:
         ordering = ["name"]
