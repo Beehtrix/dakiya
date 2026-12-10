@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_updater::UpdaterExt;
 
 const ALLOWED_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -38,6 +39,8 @@ struct AppState {
     instance: Mutex<Option<Instance>>,
     /// %LOCALAPPDATA%\com.fiberline.desktop. Holds approved-files.json.
     data_dir: Mutex<Option<PathBuf>>,
+    /// An update found by `check_update`, kept until `install_update` installs it.
+    pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
 }
 
 #[derive(Clone)]
@@ -988,19 +991,68 @@ async fn build_form(state: &AppState, parts: Vec<FormPart>) -> Result<reqwest::m
     Ok(form)
 }
 
+// ---------- Updates ----------
+//
+// The update feed (latest.json) and installers are published in the public fiberline-downloads
+// repository. Every update is signed; the app only installs one that matches the public key in
+// tauri.conf.json (plugins.updater.pubkey). Development builds never update.
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInfo {
+    version: String,
+    current_version: String,
+    notes: Option<String>,
+}
+
+/// Looks for a newer version. Returns None when this build is current.
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<UpdateInfo>, String> {
+    if cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    let updater = app.updater().map_err(|e| format!("Updates are not set up: {e}"))?;
+    let found = updater.check().await.map_err(|e| format!("Could not check for updates: {e}"))?;
+    let info = found.as_ref().map(|u| UpdateInfo {
+        version: u.version.clone(),
+        current_version: u.current_version.clone(),
+        notes: u.body.clone(),
+    });
+    *state.pending_update.lock().map_err(|_| "Update state is unavailable.")? = found;
+    Ok(info)
+}
+
+/// Downloads and installs the update found by `check_update`, then restarts the app.
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let update = state
+        .pending_update
+        .lock()
+        .map_err(|_| "Update state is unavailable.")?
+        .take()
+        .ok_or("No update is waiting. Check for updates first.")?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("The update could not be installed: {e}"))?;
+    app.restart()
+}
+
 fn main() {
-    let api_base = env_url("FIBERLINE_API_URL", "https://api.fiberline.localhost");
+    let api_base = env_url("FIBERLINE_API_URL", option_env!("FIBERLINE_API_URL").unwrap_or("https://api.fiberline.localhost"));
     let state = AppState {
         session: Mutex::new(build_session(&api_base).expect("could not create the HTTP client")),
         api_base,
-        auth_base: env_url("FIBERLINE_AUTH_URL", "https://auth.fiberline.localhost"),
+        auth_base: env_url("FIBERLINE_AUTH_URL", option_env!("FIBERLINE_AUTH_URL").unwrap_or("https://auth.fiberline.localhost")),
         user: Mutex::new(None),
         instance: Mutex::new(None),
         data_dir: Mutex::new(None),
+        pending_update: Mutex::new(None),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .setup(|app| {
             if let Ok(dir) = app.path().app_local_data_dir() {
@@ -1022,7 +1074,9 @@ fn main() {
             forget_remembered,
             api_call,
             send_request,
-            pick_file
+            pick_file,
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fiberline");

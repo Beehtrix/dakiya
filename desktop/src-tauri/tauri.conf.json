@@ -38,6 +38,18 @@
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA0QTQ3MEQ5QzkyNDE4RUUKUldUdUdDVEoyWENrQkFwYVlkc2JSa2Nqek9XWFJDalFsTHZZOHlHU3h3MWRaTkgzQTdpMll0RloK",
+      "endpoints": [
+        "https://gitlab.com/fiberline/fiberline-downloads/-/releases/permalink/latest/downloads/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

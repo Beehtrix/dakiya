@@ -4666,6 +4666,7 @@
         { label: "Console", hint: "Ctrl+Alt+C", disabled: !signedIn, action: () => toggleConsole() },
         { label: "Certificate exceptions…", action: openTlsExceptions },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
+        { label: "Check for updates…", action: () => checkForUpdates(true) },
         "-",
         { label: "Light theme", checked: pref === "light", action: () => setTheme("light") },
         { label: "Dark theme", checked: pref === "dark", action: () => setTheme("dark") },
@@ -5063,10 +5064,45 @@
     showLogin();
   }
 
+  // ---------- Updates ----------
+  // The Rust side checks the signed feed and installs. Development builds always report "up to date".
+
+  let updateChecked = false;
+  let updateBusy = false;
+
+  async function checkForUpdates(manual) {
+    if (updateBusy) return;
+    updateBusy = true;
+    try {
+      const info = await invoke("check_update");
+      if (!info) {
+        if (manual) toast("You are on the latest version.");
+        return;
+      }
+      const notes = info.notes ? `\n\n${info.notes}` : "";
+      const ok = await confirmAction(
+        `Fiberline ${info.version} is available (you have ${info.currentVersion}).${notes}\n\nThe app restarts to finish the update.`,
+        "Update and restart",
+      );
+      if (!ok) return;
+      toast("Downloading the update…");
+      await invoke("install_update");
+    } catch (err) {
+      // Automatic checks stay quiet (for example when offline); a manual check says what failed.
+      if (manual) toast(errText(err), "error");
+    } finally {
+      updateBusy = false;
+    }
+  }
+
   async function enterApp(me) {
     S.me = me;
     setWindowTitle(me);
     showApp();
+    if (!updateChecked) {
+      updateChecked = true;
+      setTimeout(() => checkForUpdates(false), 3000);
+    }
     const last = loadLastPlace();
     try {
       await loadWorkspaces(last.workspace);
