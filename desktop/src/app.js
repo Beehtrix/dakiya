@@ -132,6 +132,13 @@
     return el("label", { class: "field" }, el("span", { class: "field-label" }, text), control);
   }
 
+  // Grey placeholder rows for lists and pages that are still loading. `widths` are classes (w90, in1...).
+  function skeletonRows(widths, cls = "") {
+    return el("div", { class: `skel-rows ${cls}`.trim(), "aria-hidden": "true" }, widths.map((w) => el("i", { class: `skel ${w}` })));
+  }
+
+  const skeletonCards = (n) => el("div", { class: "skel-rows", "aria-hidden": "true" }, Array.from({ length: n }, () => el("i", { class: "skel skel-card" })));
+
   function errText(err) {
     if (typeof err === "string") return err;
     return (err && err.message) || String(err);
@@ -674,6 +681,8 @@
 
   function showLogin() {
     S.me = null;
+    setBooting(false);
+    localStorage.removeItem("fl.lastUser");
     // Nothing of the previous account stays on screen or in memory.
     S.admin = null;
     S.response = null;
@@ -696,6 +705,13 @@
     $("app-view").classList.add("hidden");
     $("login-view").classList.remove("hidden");
     $("login-pass").value = "";
+  }
+
+  // True from the first paint until the workspace, collections and last place are loaded after a
+  // start or reload: the sidebar and request area show skeletons instead of an empty shell.
+  function setBooting(on) {
+    S.booting = on;
+    $("app-view").classList.toggle("booting", on);
   }
 
   function showApp() {
@@ -3801,7 +3817,7 @@
 
     let body;
     if (A.error) body = el("p", { class: "error-text" }, A.error);
-    else if (!A.loaded) body = el("p", { class: "muted" }, "Loading…");
+    else if (!A.loaded) body = skeletonRows(["w90", "w90", "w90", "w90", "w90"], "tall");
     else body = A.tab === "audit" ? auditTable() : usersTable();
 
     page.replaceChildren(head, el("div", { class: "tabs" }, tab("users", "Users"), tab("audit", "Audit log")), body);
@@ -4770,7 +4786,7 @@
     if (F.error) {
       body = el("p", { class: "error-text" }, F.error);
     } else if (F.list === null) {
-      body = el("p", { class: "muted" }, "Loading…");
+      body = skeletonRows(["w90", "w90", "w90", "w90"], "tall");
     } else if (!F.list.length) {
       body = el(
         "div",
@@ -4866,7 +4882,7 @@
       const failed = F.errors[id];
       page.replaceChildren(
         el("div", { class: "env-page-head" }, el("h2", {}, `Feedback #${id}`), el("div", { class: "row-actions" }, closeButton)),
-        failed ? el("p", { class: "error-text" }, failed) : el("p", { class: "muted" }, "Loading…"),
+        failed ? el("p", { class: "error-text" }, failed) : skeletonCards(3),
       );
       return;
     }
@@ -5040,6 +5056,10 @@
 
   function renderSidebar() {
     const list = $("collection-list");
+    if (S.booting) {
+      list.replaceChildren(skeletonRows(["w75", "in1 w60", "in1 w75", "in1 w45", "in1 w60", "w60", "w45", "w75"], "pad"));
+      return;
+    }
     if (!S.workspace) {
       list.replaceChildren(el("p", { class: "muted pad" }, "No workspace yet. Open the workspace menu above and type a name."));
       return;
@@ -5330,7 +5350,9 @@
 
 
   function renderSelectors() {
-    $("workspace-name").textContent = S.workspace ? S.workspace.name : "Choose or create a workspace";
+    $("workspace-name").replaceChildren(
+      S.booting ? el("i", { class: "skel skel-text" }) : document.createTextNode(S.workspace ? S.workspace.name : "Choose or create a workspace"),
+    );
 
     $("env-select").replaceChildren(
       el("option", { value: "", selected: !S.environment }, "No environment"),
@@ -7537,6 +7559,13 @@
 
   // Signs back in with a remembered session, so a restart or rebuild needs no new sign-in.
   async function resumeSession() {
+    // A user was signed in last time: show the app's skeleton at once instead of a blank window while the session is checked.
+    if (localStorage.getItem("fl.lastUser")) {
+      setBooting(true);
+      showApp();
+      renderSidebar();
+      renderSelectors();
+    }
     try {
       const me = await invoke("restore_session");
       if (me) {
@@ -7590,9 +7619,21 @@
     // Feedback belongs to the account: never carry one person's tickets over to the next.
     S.fb = null;
     if (S.page === "feedback" || S.page === "fbticket") S.page = "request";
+    localStorage.setItem("fl.lastUser", me.username);
     setWindowTitle(me);
+    setBooting(true);
     showApp();
-    if (me.must_change_password && !(await forcePasswordChange())) return;
+    // The tab strip comes straight from what was saved on this computer, before the server answers.
+    const early = loadLastPlace();
+    if (early.workspace) S.tabs = loadTabs(early.workspace).tabs;
+    renderTabs();
+    renderSidebar();
+    renderSelectors();
+    if (me.must_change_password) {
+      setBooting(false);
+      if (!(await forcePasswordChange())) return;
+      setBooting(true);
+    }
     if (!updateChecked) {
       updateChecked = true;
       setTimeout(() => checkForUpdates(false), 3000);
@@ -7603,6 +7644,9 @@
       await returnToLastPlace(last);
     } catch (err) {
       toast(errText(err), "error");
+    } finally {
+      setBooting(false);
+      renderAll();
     }
   }
 

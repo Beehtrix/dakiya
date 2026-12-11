@@ -87,6 +87,14 @@
         <section id="fb-page" class="env-page admin-page hidden" aria-label="Feedback"></section>
         <section id="fbticket-page" class="env-page admin-page fb-ticket hidden" aria-label="Feedback ticket"></section>
 
+        <!-- Shown instead of the request area while the app is starting, so a reload never flashes an empty shell. -->
+        <section id="skeleton-request" class="skel-request" aria-hidden="true">
+          <div class="skel-line"><i class="skel s-method"></i><i class="skel s-grow"></i><i class="skel s-btn"></i></div>
+          <div class="skel-line"><i class="skel s-name"></i><i class="skel s-folder"></i></div>
+          <div class="skel-block s-top"><i class="skel s-tab"></i><i class="skel s-tab"></i><i class="skel s-tab"></i><i class="skel s-fill"></i></div>
+          <div class="skel-block s-bottom"><i class="skel s-tab"></i><i class="skel s-tab"></i><i class="skel s-fill"></i></div>
+        </section>
+
         <div id="request-view" class="request-view">
         <div id="saved-banner" class="saved-banner hidden"></div>
         <div id="readonly-note" class="readonly-note hidden">You have read-only access to this collection.</div>

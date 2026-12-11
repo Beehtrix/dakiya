@@ -1803,3 +1803,38 @@ body.resizing-y, body.resizing-y * { cursor: ns-resize !important; }
 .fb-lightbox { padding: 12px; max-height: 76vh; overflow: auto; text-align: center; }
 .fb-lightbox img { max-width: 100%; height: auto; }
 .dialog:has(.fb-lightbox) { width: min(1000px, 94vw); }
+
+/* Skeleton loading: grey placeholders with a soft shimmer, shown while the app starts. */
+.skel {
+  display: block; border-radius: 6px; min-height: 12px;
+  background: linear-gradient(90deg, var(--bg-hover) 25%, color-mix(in srgb, var(--bg-hover) 55%, var(--bg)) 50%, var(--bg-hover) 75%);
+  background-size: 300% 100%; animation: skel-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes skel-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
+.skel-rows { display: flex; flex-direction: column; gap: 10px; padding: 8px 0; }
+.skel-rows.pad { padding: 8px 12px; }
+.skel-rows .skel { height: 14px; }
+.skel-rows.tall .skel { height: 40px; }
+.skel-rows .w90 { width: 90%; } .skel-rows .w75 { width: 75%; } .skel-rows .w60 { width: 60%; } .skel-rows .w45 { width: 45%; } .skel-rows .w30 { width: 30%; }
+.skel-rows .in1 { margin-left: 16px; } .skel-rows .in2 { margin-left: 32px; }
+.skel-card { height: 96px; border-radius: 8px; }
+.skel-text { display: inline-block; width: 90px; height: 14px; vertical-align: middle; }
+
+.skel-request { display: none; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+.skel-line { display: flex; gap: 8px; }
+.skel-line .s-method { width: 90px; height: 34px; }
+.skel-line .s-grow { flex: 1; height: 34px; }
+.skel-line .s-btn { width: 72px; height: 34px; }
+.skel-line .s-name { width: 260px; height: 32px; }
+.skel-line .s-folder { width: 180px; height: 32px; }
+.skel-block { display: flex; align-items: flex-start; gap: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.skel-block.s-top { flex: 0 0 var(--req-h, 48%); }
+.skel-block.s-bottom { flex: 1; }
+.skel-block .s-tab { width: 56px; height: 14px; }
+.skel-block .s-fill { flex: 1; height: 100%; min-height: 40px; opacity: 0.5; }
+.skel-block .s-tab ~ .s-fill { align-self: stretch; }
+.app.booting #request-view { display: none; }
+.app.booting .skel-request { display: flex; }
+.app.booting .req-tab.active { color: var(--text-muted); }
+.app.booting #env-select, .app.booting #vars-btn { visibility: hidden; }
