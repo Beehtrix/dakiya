@@ -54,6 +54,9 @@
     dirty: false,
     saving: false,
     saveError: false,
+    // Open requests of this workspace, as tabs: { id, collectionId, name, method, state }.
+    // state holds a background tab's draft, response and sub-tabs; null for the active one.
+    tabs: [],
   };
 
   const AUTOSAVE_DELAY_MS = 700;
@@ -73,6 +76,7 @@
     restore: "M5.5 5.5V3.5h7v7h-2M3.5 5.5h7v7h-7z",
     close: "M4 4l8 8M12 4l-8 8",
     menu: "M2.5 4h11M2.5 8h11M2.5 12h11",
+    sidebar: "M2.25 2.75h11.5v10.5H2.25zM6.25 2.75v10.5",
     sun: "M8 5.25a2.75 2.75 0 1 0 0 5.5a2.75 2.75 0 1 0 0-5.5zM8 1.5V3M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.06 1.06M11.54 11.54l1.06 1.06M3.4 12.6l1.06-1.06M11.54 4.46l1.06-1.06",
     moon: "M13.25 9.75A5.5 5.5 0 0 1 6.25 2.75a5.5 5.5 0 1 0 7 7z",
     copy: "M5.75 5.75h7.5v7.5h-7.5zM3.25 10.25h-.5v-7.5h7.5v.5",
@@ -133,12 +137,12 @@
   }
 
   let toastTimer;
-  function toast(message, kind = "info") {
+  function toast(message, kind = "info", ms = 3500) {
     const node = $("toast");
     node.textContent = message;
     node.className = `toast ${kind}`;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => node.classList.add("hidden"), 3500);
+    toastTimer = setTimeout(() => node.classList.add("hidden"), ms);
   }
 
   // Runs an async action and shows any error as a toast.
@@ -469,7 +473,11 @@
 
   async function selectWorkspace(id) {
     if (!(await leaveDraft())) return;
+    stashActiveTab();
+    saveTabs();
     S.workspace = S.workspaces.find((w) => w.id === id) || null;
+    const remembered = S.workspace ? loadTabs(S.workspace.id) : { tabs: [], active: null };
+    S.tabs = remembered.tabs;
     S.collection = null;
     S.collections = [];
     S.folders = [];
@@ -487,7 +495,18 @@
     ]);
     S.collections = collections;
     S.environments = environments;
-    if (collections.length) await selectCollection(collections[0].id);
+    S.tabs = S.tabs.filter((t) => collections.some((c) => c.id === t.collectionId));
+    if (pageTabOf(S.page)) ensurePageTab(pageTabOf(S.page));
+    const active = S.tabs.find((t) => t.id === remembered.active);
+    if (active) {
+      await selectCollection(active.collectionId);
+      const row = S.requests.find((r) => r.id === active.id);
+      if (row) openRequest(row);
+      else S.tabs = S.tabs.filter((t) => t.id !== active.id);
+    } else if (collections.length) {
+      await selectCollection(collections[0].id);
+    }
+    saveTabs();
     await syncEnvPage();
   }
 
@@ -500,6 +519,7 @@
 
   async function selectCollection(id) {
     if (!(await leaveDraft())) return;
+    stashActiveTab();
     S.collection = S.collections.find((c) => c.id === id) || null;
     S.folders = [];
     S.requests = [];
@@ -568,6 +588,7 @@
     renderSidebar();
     renderHeader();
     renderSaveState();
+    renderTabs();
     renderSnippet();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -600,6 +621,7 @@
       savePromise = null;
       S.saving = false;
       renderSaveState();
+      renderTabs();
     }
   }
 
@@ -656,6 +678,11 @@
     S.savedView = null;
     S.lastSent = null;
     S.page = "request";
+    // Nothing of the previous account's workspace stays either (tabs are saved per account).
+    S.tabs = [];
+    S.workspace = null;
+    S.collection = null;
+    S.draft = null;
     responseView = null;
     // The log may hold another account's requests and responses.
     clearConsole();
@@ -683,6 +710,46 @@
     await selectWorkspace(saved.id);
     renderAll();
     toast(`Workspace "${saved.name}" created`, "ok");
+  }
+
+  // Workspace admins only (the server checks too). Renaming keeps everything inside.
+  async function renameWorkspace(w) {
+    if (w.role !== "admin") throw new Error("Only a workspace admin can rename it.");
+    const name = await askText("Workspace name", w.name, "Rename");
+    if (!name || name === w.name) return;
+    await api("PATCH", `/api/workspaces/${w.id}/`, { name });
+    S.workspaces = await api("GET", "/api/workspaces/");
+    if (S.workspace && S.workspace.id === w.id) S.workspace = S.workspaces.find((x) => x.id === w.id) || S.workspace;
+    renderAll();
+    toast(`Renamed to "${name}"`, "ok");
+  }
+
+  // Deleting removes every collection, request, environment and variable in it for everyone,
+  // so the name must be typed to confirm.
+  async function deleteWorkspace(w) {
+    if (w.role !== "admin") throw new Error("Only a workspace admin can delete it.");
+    const typed = await askText(
+      `Type "${w.name}" to delete this workspace and everything in it for everyone. This cannot be undone.`,
+      "",
+      "Delete workspace",
+    );
+    if (typed === null) return;
+    if (typed !== w.name.trim()) throw new Error("The name did not match. Nothing was deleted.");
+    const current = !!S.workspace && S.workspace.id === w.id;
+    if (current && !(await leaveDraft())) return;
+    await api("DELETE", `/api/workspaces/${w.id}/`);
+    forgetTabs(w.id);
+    if (current) {
+      S.tabs = [];
+      closeDraft();
+      S.workspace = null;
+      S.page = "request";
+      await loadWorkspaces(null);
+    } else {
+      S.workspaces = await api("GET", "/api/workspaces/");
+      renderAll();
+    }
+    toast(`Workspace "${w.name}" deleted`, "ok");
   }
 
   async function switchWorkspace(id) {
@@ -734,8 +801,10 @@
     if (!ok) return;
     await api("DELETE", `/api/collections/${c.id}/`);
     const wasOpen = !!S.collection && S.collection.id === c.id;
+    const closed = removeTabs((t) => t.collectionId === c.id);
     await refreshCollections();
     if (wasOpen) await selectCollection(S.collections[0] ? S.collections[0].id : null);
+    await openNeighbourTab(closed);
     renderAll();
   }
 
@@ -799,6 +868,7 @@
     S.requests = S.requests.filter((r) => !goneRequests.has(r.id));
     S.saved = S.saved.filter((x) => !goneRequests.has(x.request));
     if (S.draft && goneRequests.has(S.draft.id)) closeDraft();
+    await openNeighbourTab(removeTabs((t) => goneRequests.has(t.id)));
     renderAll();
   }
 
@@ -813,7 +883,7 @@
     renderAll();
     try {
       const saved = await api("PATCH", `/api/requests/${requestId}/`, { folder: folderId });
-      row.folder = saved.folder;
+      Object.assign(row, saved, S.draft && S.draft.id === requestId ? { name: row.name, method: row.method } : {});
     } catch (err) {
       row.folder = previous;
       if (S.draft && S.draft.id === requestId) S.draft.folder = previous;
@@ -842,14 +912,250 @@
     S.saveError = false;
   }
 
+  // Opens a request of the open collection in its tab (a new tab after the current one if needed).
+  // A background tab comes back with its response and sub-tab; its edits come back too unless
+  // the request changed since (for example renamed from the sidebar).
   function openRequest(request) {
+    stashActiveTab();
     S.page = "request";
-    S.draft = fromApi(request);
+    let tab = S.tabs.find((t) => t.id === request.id);
+    if (!tab) {
+      tab = { id: request.id, collectionId: S.collection ? S.collection.id : request.collection, name: request.name, method: request.method, state: null };
+      const at = S.draft ? S.tabs.findIndex((t) => t.id === S.draft.id) : -1;
+      S.tabs.splice(at >= 0 ? at + 1 : S.tabs.length, 0, tab);
+    }
+    const st = tab.state;
+    tab.state = null;
+    S.draft = st && st.updatedAt === request.updated_at ? st.draft : fromApi(request);
+    S.response = st ? st.response : null;
+    S.lastSent = st ? st.lastSent : null;
+    if (st) {
+      S.reqTab = st.reqTab;
+      S.resTab = st.resTab;
+    }
     S.savedView = null;
-    S.response = null;
-    S.lastSent = null;
     S.dirty = false;
     S.saveError = false;
+    saveTabs();
+  }
+
+  // ---------- Request tabs ----------
+
+  function tabsKey(workspaceId) {
+    return S.me ? `fl.tabs.${S.me.username}.${workspaceId}` : null;
+  }
+
+  function loadTabs(workspaceId) {
+    try {
+      const data = JSON.parse(localStorage.getItem(tabsKey(workspaceId)) || "{}");
+      const tabs = (Array.isArray(data.tabs) ? data.tabs : [])
+        .filter((t) => t && Number.isInteger(t.id) && Number.isInteger(t.collectionId))
+        .slice(0, 50)
+        .map((t) => ({ id: t.id, collectionId: t.collectionId, name: String(t.name || ""), method: String(t.method || "GET"), state: null }));
+      return { tabs, active: Number.isInteger(data.active) ? data.active : null };
+    } catch {
+      return { tabs: [], active: null };
+    }
+  }
+
+  // Only ids and labels are kept on disk; drafts and responses stay in memory.
+  function saveTabs() {
+    const key = S.workspace && tabsKey(S.workspace.id);
+    if (!key) return;
+    const active = S.draft && S.tabs.some((t) => t.id === S.draft.id) ? S.draft.id : null;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        active,
+        tabs: S.tabs.filter((t) => t.kind !== "page").map((t) => ({ id: t.id, collectionId: t.collectionId, name: t.name, method: t.method })),
+      }),
+    );
+  }
+
+  function forgetTabs(workspaceId) {
+    const key = tabsKey(workspaceId);
+    if (key) localStorage.removeItem(key);
+  }
+
+  // Keeps the open request's state in its tab, before another request replaces it on screen.
+  function stashActiveTab() {
+    if (!S.draft) return;
+    const tab = S.tabs.find((t) => t.id === S.draft.id);
+    if (!tab) return;
+    const row = S.requests.find((r) => r.id === S.draft.id);
+    tab.name = S.draft.name.trim() || "Untitled request";
+    tab.method = S.draft.method;
+    tab.state = {
+      draft: S.draft,
+      updatedAt: row ? row.updated_at : null,
+      response: S.response,
+      lastSent: S.lastSent,
+      reqTab: S.reqTab,
+      resTab: S.resTab,
+    };
+  }
+
+  const activeTabId = () => {
+    const pageTab = pageTabOf(S.page);
+    if (pageTab) return S.tabs.some((t) => t.id === pageTab) ? pageTab : null;
+    if (S.page !== "request") return null;
+    return S.draft && S.tabs.some((t) => t.id === S.draft.id) ? S.draft.id : null;
+  };
+
+  async function activateTab(id) {
+    const tab = S.tabs.find((t) => t.id === id);
+    if (!tab) return;
+    if (tab.kind === "page") return PAGE_TABS[id].open();
+    if (S.draft && S.draft.id === id) {
+      if (S.savedView || S.page !== "request") {
+        S.savedView = null;
+        S.page = "request";
+        renderAll();
+      }
+      return;
+    }
+    if (!(await leaveDraft())) return;
+    if (!S.collection || S.collection.id !== tab.collectionId) {
+      if (!S.collections.some((c) => c.id === tab.collectionId)) {
+        removeTabs((t) => t.id === id);
+        renderAll();
+        throw new Error("That request's collection is no longer available.");
+      }
+      await selectCollection(tab.collectionId);
+    }
+    const row = S.requests.find((r) => r.id === id);
+    if (!row) {
+      removeTabs((t) => t.id === id);
+      renderAll();
+      throw new Error(`"${tab.name}" no longer exists.`);
+    }
+    if (row.folder) revealFolder(row.folder);
+    openRequest(row);
+    renderAll();
+  }
+
+  // Removes tabs; returns the index the active tab had if it was removed, else -1.
+  function removeTabs(predicate) {
+    const active = activeTabId();
+    const index = S.tabs.findIndex((t) => t.id === active);
+    const removedActive = index >= 0 && predicate(S.tabs[index]);
+    S.tabs = S.tabs.filter((t) => !predicate(t));
+    saveTabs();
+    return removedActive ? index : -1;
+  }
+
+  async function openNeighbourTab(index) {
+    if (index < 0 || !S.tabs.length || (S.draft && S.tabs.some((t) => t.id === S.draft.id))) return;
+    const next = S.tabs[Math.min(index, S.tabs.length - 1)];
+    await activateTab(next.id).catch((err) => toast(errText(err), "error"));
+  }
+
+  async function closeTab(id) {
+    if (PAGE_TABS[id]) {
+      const wasActive = S.page === PAGE_TABS[id].page;
+      removeTabs((t) => t.id === id);
+      if (wasActive) {
+        S.page = "request";
+        // Back to the request that was open, or the next tab.
+        if (!S.draft && S.tabs.length) await activateTab(S.tabs[S.tabs.length - 1].id).catch(() => {});
+      }
+      renderAll();
+      return;
+    }
+    const isActive = activeTabId() === id;
+    if (isActive && !(await leaveDraft())) return;
+    const index = removeTabs((t) => t.id === id);
+    if (isActive) {
+      closeDraft();
+      await openNeighbourTab(index);
+    }
+    renderAll();
+  }
+
+  async function closeTabs(keepId) {
+    if (activeTabId() !== keepId && !(await leaveDraft())) return;
+    const index = removeTabs((t) => t.id !== keepId);
+    const onPage = pageTabOf(S.page);
+    if (onPage && keepId !== onPage) S.page = "request";
+    if (index >= 0 && !PAGE_TABS[keepId]) closeDraft();
+    if (keepId && activeTabId() !== keepId) await activateTab(keepId);
+    renderAll();
+  }
+
+  function cycleTab(step) {
+    if (!S.tabs.length) return;
+    const i = S.tabs.findIndex((t) => t.id === activeTabId());
+    const next = S.tabs[(i + step + S.tabs.length) % S.tabs.length];
+    run(() => activateTab(next.id));
+  }
+
+  function renderTabs() {
+    const strip = $("req-tabs");
+    const active = activeTabId();
+    strip.classList.toggle("hidden", !S.tabs.length);
+    strip.replaceChildren(
+      ...S.tabs.map((t) => {
+        const isActive = t.id === active;
+        const page = t.kind === "page";
+        const live = isActive && !page;
+        const name = live ? S.draft.name.trim() || "Untitled request" : t.name;
+        const method = live ? S.draft.method : t.method;
+        const col = S.collections.find((c) => c.id === t.collectionId);
+        const unsaved = live && (S.dirty || S.saving);
+        const node = el(
+          "div",
+          {
+            class: "req-tab" + (isActive ? " active" : ""),
+            role: "tab",
+            tabindex: "0",
+            "aria-selected": String(isActive),
+            title: col ? `${name}\n${col.name}` : name,
+            onclick: () => run(() => activateTab(t.id)),
+            onkeydown: (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                run(() => activateTab(t.id));
+              }
+            },
+            onauxclick: (e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                run(() => closeTab(t.id));
+              }
+            },
+            onmousedown: (e) => {
+              if (e.button === 1) e.preventDefault();
+            },
+            oncontextmenu: withMenu(() => [
+              { label: "Close", hint: "Ctrl+W", action: () => closeTab(t.id) },
+              { label: "Close other tabs", disabled: S.tabs.length < 2, action: () => closeTabs(t.id) },
+              { label: "Close all tabs", action: () => closeTabs(null) },
+            ]),
+          },
+          page
+            ? el("span", { class: "req-tab-icon", "aria-hidden": "true" }, PAGE_TABS[t.id] ? PAGE_TABS[t.id].icon : "")
+            : el("span", { class: `method-tag m-${method}` }, method === "DELETE" ? "DEL" : method === "OPTIONS" ? "OPT" : method),
+          el("span", { class: "req-tab-name" }, name),
+          el(
+            "button",
+            {
+              class: "req-tab-close" + (unsaved ? " unsaved" : ""),
+              type: "button",
+              title: unsaved ? "Saving… Close" : "Close (Ctrl+W)",
+              "aria-label": `Close ${name}`,
+              onclick: (e) => {
+                e.stopPropagation();
+                run(() => closeTab(t.id));
+              },
+            },
+            icon("close"),
+          ),
+        );
+        return node;
+      }),
+    );
+    const current = strip.querySelector(".req-tab.active");
+    if (current) current.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   async function goToRequest(request) {
@@ -911,6 +1217,7 @@
     S.requests = S.requests.filter((x) => x.id !== r.id);
     S.saved = S.saved.filter((x) => x.request !== r.id);
     if (S.draft && S.draft.id === r.id) closeDraft();
+    await openNeighbourTab(removeTabs((t) => t.id === r.id));
     renderAll();
   }
 
@@ -1238,6 +1545,7 @@
           shared: !!w.shared_only,
           current: !!S.workspace && w.id === S.workspace.id,
           pick: () => switchWorkspace(w.id),
+          ws: w,
         }));
       if (query && !S.workspaces.some((w) => w.name.toLowerCase() === q)) {
         options.push({ label: `Create workspace "${query}"`, create: true, pick: () => createWorkspace(query) });
@@ -1260,11 +1568,33 @@
                     highlight();
                   },
                   onclick: () => choose(i),
+                  oncontextmenu: o.ws ? (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    wsMenu(o.ws, e.clientX, e.clientY);
+                  } : null,
                 },
                 o.create ? el("span", { class: "picker-plus" }, "+") : null,
                 el("span", { class: "grow-text" }, o.label),
                 o.shared ? el("span", { class: "share-tag" }, "Shared with you") : null,
                 o.current ? el("span", { class: "picker-check" }, "✓") : null,
+                o.ws && o.ws.role === "admin"
+                  ? el(
+                      "span",
+                      {
+                        class: "picker-more",
+                        role: "button",
+                        title: "Rename or delete",
+                        "aria-label": `More actions for ${o.label}`,
+                        onclick: (e) => {
+                          e.stopPropagation();
+                          const r = e.currentTarget.getBoundingClientRect();
+                          wsMenu(o.ws, r.left, r.bottom + 2);
+                        },
+                      },
+                      "⋯",
+                    )
+                  : null,
               ),
             )
           : [el("p", { class: "muted pad" }, "Type a name to create your first workspace.")]),
@@ -1285,9 +1615,21 @@
       }
     });
 
+    // Rename and delete close the picker first, so their dialogs sit on top.
+    const wsMenu = (w, x, y) => {
+      const admin = w.role === "admin";
+      closePopover();
+      showMenu(x, y, [
+        { label: "Open", action: () => switchWorkspace(w.id) },
+        "-",
+        { label: "Rename…", disabled: !admin, action: () => renameWorkspace(w) },
+        { label: "Delete…", danger: true, disabled: !admin, action: () => deleteWorkspace(w) },
+      ]);
+    };
+
     const rect = anchor.getBoundingClientRect();
     const node = el("div", { class: "picker" }, input, list);
-    node.style.width = `${Math.max(rect.width, 260)}px`;
+    node.style.width = `${Math.max(rect.width, 320)}px`;
     openPopover(node, rect.left, rect.bottom + 4, anchor);
     draw();
     input.focus();
@@ -1658,7 +2000,8 @@
 
   async function openEnvironmentsPage(scope = null) {
     if (!S.workspace) return toast("Open a workspace first.", "error");
-    if (S.page !== "env" && !(await leaveDraft())) return;
+    if (S.page === "request" && !(await leaveDraft())) return;
+    ensurePageTab(ENV_TAB);
     S.page = "env";
     S.envScope = scope || (envScopeValid(S.envScope) ? S.envScope : defaultEnvScope());
     await loadEnvPageVars();
@@ -1666,9 +2009,8 @@
   }
 
   function closeEnvironmentsPage() {
-    S.page = "request";
     S.renaming = null;
-    renderAll();
+    run(() => closeTab(ENV_TAB));
   }
 
   async function loadEnvPageVars() {
@@ -1838,53 +2180,198 @@
         "div",
         { class: "env-page-head" },
         el("h2", {}, "Environments and variables"),
-        el("button", { class: "btn-secondary btn-small", type: "button", onclick: closeEnvironmentsPage }, "Back to requests"),
+        el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: closeEnvironmentsPage }, "Close"),
       ),
       el("div", { class: "env-layout" }, list, detail),
     );
   }
 
+  // Variables save as they are typed (no Add button): an existing row a moment after the last
+  // key press or when leaving the field; the empty row at the bottom becomes a variable as soon
+  // as it has a key, and a new empty row appears below it.
+  const VAR_SAVE_DELAY_MS = 600;
+  const varTimers = new Map(); // variable id or "new" -> timeout
+  let varNew = { scope: null, key: "", value: "", secret: false, busy: false };
+
   function varTable({ rows, scopeKey, scopeId, canEdit, redraw, reload }) {
     const path = "/api/variables/";
-    const changed = () => run(async () => {
+    const scope = `var:${scopeKey}:${scopeId}`;
+    if (varNew.scope !== scope) varNew = { scope, key: "", value: "", secret: false, busy: false };
+    const draftRow = varNew;
+    const sel = rowSelection(scope);
+    for (const id of [...sel]) if (!rows.some((v) => v.id === id)) sel.delete(id);
+    const host = el("div", { class: "var-table", "data-rowtable": "1" });
+
+    // Re-renders the page and puts the cursor back where it was (on the new id after a create).
+    const focusInfo = (mapNewTo) => {
+      const a = document.activeElement;
+      if (!a || !a.dataset || !a.dataset.var) return null;
+      const id = a.dataset.var === "new" && mapNewTo ? String(mapNewTo) : a.dataset.var;
+      return { id, field: a.dataset.field, start: a.selectionStart, end: a.selectionEnd };
+    };
+    const restoreFocus = (info) => {
+      if (!info) return;
+      const node = $("env-page").querySelector(`[data-var="${info.id}"][data-field="${info.field}"]`);
+      if (!node) return;
+      node.focus();
+      if (typeof info.start === "number" && node.setSelectionRange) {
+        try {
+          node.setSelectionRange(info.start, info.end);
+        } catch {
+          /* not a text field */
+        }
+      }
+    };
+    const refresh = async (mapNewTo = null) => {
+      const info = focusInfo(mapNewTo);
       await reload();
       redraw();
-    });
+      restoreFocus(info);
+    };
 
-    const rowNodes = rows.map((v) =>
-      el(
+    const saveRow = async (v, input) => {
+      clearTimeout(varTimers.get(v.id));
+      varTimers.delete(v.id);
+      const key = v.key.trim();
+      if (!key) {
+        if (input) input.classList.add("invalid");
+        throw new Error("A variable needs a name.");
+      }
+      if (input) input.classList.remove("invalid");
+      if (key === v.savedKey && v.value === v.savedValue) return;
+      await api("PATCH", `${path}${v.id}/`, { key, value: v.value });
+      v.savedKey = key;
+      v.savedValue = v.value;
+      await reload();
+    };
+    const scheduleRow = (v, input) => {
+      clearTimeout(varTimers.get(v.id));
+      varTimers.set(v.id, setTimeout(() => run(() => saveRow(v, input)), VAR_SAVE_DELAY_MS));
+    };
+
+    const createNew = async () => {
+      clearTimeout(varTimers.get("new"));
+      varTimers.delete("new");
+      if (draftRow.busy || !draftRow.key.trim()) return;
+      draftRow.busy = true;
+      const sent = { key: draftRow.key.trim(), value: draftRow.value, secret: draftRow.secret };
+      let saved;
+      try {
+        saved = await api("POST", path, { [scopeKey]: scopeId, key: sent.key, value: sent.value, is_secret: sent.secret });
+      } finally {
+        draftRow.busy = false;
+      }
+      // Keep anything typed while the variable was being created.
+      if (draftRow.key.trim() !== sent.key || draftRow.value !== sent.value) {
+        await api("PATCH", `${path}${saved.id}/`, { key: draftRow.key.trim() || sent.key, value: draftRow.value });
+      }
+      if (varNew === draftRow) varNew = { scope, key: "", value: "", secret: false, busy: false };
+      await refresh(saved.id);
+    };
+    const scheduleNew = () => {
+      clearTimeout(varTimers.get("new"));
+      if (draftRow.key.trim()) varTimers.set("new", setTimeout(() => run(createNew), VAR_SAVE_DELAY_MS));
+    };
+
+    const deleteVars = async (list) => {
+      if (!list.length) return;
+      const what = list.length === 1 ? `variable "${list[0].key}"` : `${list.length} variables`;
+      if (!(await confirmAction(`Delete ${what}?`))) return;
+      for (const v of list) await api("DELETE", `${path}${v.id}/`);
+      list.forEach((v) => sel.delete(v.id));
+      await refresh();
+    };
+
+    // Pasted rows: a key that exists gets the new value, others are added.
+    host.pasteRows = (incoming) =>
+      run(async () => {
+        if (!canEdit) throw new Error("You need editor access to change these variables.");
+        let added = 0;
+        let updated = 0;
+        for (const r of incoming) {
+          const key = String(r.key || "").trim();
+          if (!key) continue;
+          const existing = rows.find((v) => v.key === key);
+          const body = { value: r.value ?? "" };
+          if (r.secret !== undefined) body.is_secret = !!r.secret;
+          if (existing) {
+            await api("PATCH", `${path}${existing.id}/`, body);
+            updated += 1;
+          } else {
+            await api("POST", path, { [scopeKey]: scopeId, key, is_secret: false, ...body });
+            added += 1;
+          }
+        }
+        await refresh();
+        toast(`Pasted: ${added} added${updated ? `, ${updated} updated` : ""}`, "ok");
+      });
+    const toCopy = () =>
+      (sel.size ? rows.filter((v) => sel.has(v.id)) : rows).map((v) => ({ key: v.key, value: v.value === MASK ? "" : v.value, secret: !!v.is_secret }));
+    rowKeys(host, {
+      onCopy: () => copyRows(toCopy()),
+      onSelectAll: () => {
+        rows.forEach((v) => sel.add(v.id));
+        redraw();
+      },
+      onDelete: canEdit ? () => deleteVars(rows.filter((v) => sel.has(v.id))) : null,
+    });
+    const onPaste = rowPasteHandler(host, () => null);
+    const ids = rows.map((v) => v.id);
+
+    const rowNodes = rows.map((v, index) => {
+      v.savedKey = v.savedKey ?? v.key;
+      v.savedValue = v.savedValue ?? v.value;
+      const keyInput = el("input", {
+        class: "kv-input",
+        value: v.key,
+        disabled: !canEdit,
+        spellcheck: false,
+        "aria-label": "Variable name",
+        "data-var": String(v.id),
+        "data-field": "key",
+        onpaste: onPaste,
+        oninput: (e) => {
+          v.key = e.target.value;
+          scheduleRow(v, keyInput);
+        },
+        onblur: () => varTimers.has(v.id) && run(() => saveRow(v, keyInput)),
+      });
+      const valueInput = el("input", {
+        class: "kv-input",
+        type: v.is_secret ? "password" : "text",
+        value: v.value,
+        disabled: !canEdit,
+        spellcheck: false,
+        autocomplete: "off",
+        "aria-label": "Value",
+        "data-var": String(v.id),
+        "data-field": "value",
+        onpaste: onPaste,
+        oninput: (e) => {
+          v.value = e.target.value;
+          scheduleRow(v, keyInput);
+        },
+        onblur: () => varTimers.has(v.id) && run(() => saveRow(v, keyInput)),
+      });
+      return el(
         "div",
-        { class: "var-row" },
-        el("input", {
-          class: "kv-input",
-          value: v.key,
-          disabled: !canEdit,
-          spellcheck: false,
-          onchange: (e) => run(async () => {
-            await api("PATCH", `${path}${v.id}/`, { key: e.target.value.trim() });
-            changed();
-          }),
-        }),
-        el("input", {
-          class: "kv-input",
-          type: v.is_secret ? "password" : "text",
-          value: v.value,
-          disabled: !canEdit,
-          spellcheck: false,
-          autocomplete: "off",
-          onchange: (e) => run(async () => {
-            await api("PATCH", `${path}${v.id}/`, { value: e.target.value });
-            changed();
-          }),
-        }),
+        { class: "var-row" + (sel.has(v.id) ? " selected" : "") },
+        rowGrip(sel.has(v.id), (e) => {
+          selectRow(scope, ids, v.id, e);
+          redraw();
+          restoreFocus({ id: String(v.id), field: "grip" });
+        }, `Select ${v.key}`),
+        keyInput,
+        valueInput,
         el("label", { class: "secret-toggle" },
           el("input", {
             type: "checkbox",
             checked: v.is_secret,
             disabled: !canEdit,
             onchange: (e) => run(async () => {
+              await saveRow(v, keyInput).catch(() => {});
               await api("PATCH", `${path}${v.id}/`, { is_secret: e.target.checked });
-              changed();
+              await refresh();
             }),
           }),
           "secret",
@@ -1896,44 +2383,88 @@
             type: "button",
             title: "Delete",
             disabled: !canEdit,
-            onclick: () => run(async () => {
-              if (!(await confirmAction(`Delete variable "${v.key}"?`))) return;
-              await api("DELETE", `${path}${v.id}/`);
-              changed();
-            }),
+            onclick: () => run(() => deleteVars([v])),
           },
           "×",
         ),
-      ),
-    );
+      );
+    });
+    // Grips carry the row id too, so the focus can come back to them after a redraw.
+    rowNodes.forEach((node, i) => {
+      const grip = node.querySelector(".row-grip");
+      grip.dataset.var = String(rows[i].id);
+      grip.dataset.field = "grip";
+    });
 
-    const keyInput = el("input", { class: "kv-input", placeholder: "key", spellcheck: false, disabled: !canEdit });
-    const valueInput = el("input", { class: "kv-input", placeholder: "value", spellcheck: false, autocomplete: "off", disabled: !canEdit });
-    const secret = el("input", { type: "checkbox", disabled: !canEdit });
-    const addForm = el(
-      "form",
-      {
-        class: "var-row var-add",
-        onsubmit: (e) => {
-          e.preventDefault();
-          run(async () => {
-            const key = keyInput.value.trim();
-            if (!key) return;
-            await api("POST", path, { [scopeKey]: scopeId, key, value: valueInput.value, is_secret: secret.checked });
-            keyInput.value = "";
-            valueInput.value = "";
-            secret.checked = false;
-            changed();
-          });
+    let newRow = null;
+    if (canEdit) {
+      const field = (name, placeholder) =>
+        el("input", {
+          class: "kv-input",
+          placeholder,
+          value: draftRow[name],
+          spellcheck: false,
+          autocomplete: "off",
+          "aria-label": name === "key" ? "New variable name" : "New variable value",
+          "data-var": "new",
+          "data-field": name,
+          onpaste: onPaste,
+          oninput: (e) => {
+            draftRow[name] = e.target.value;
+            scheduleNew();
+          },
+        });
+      newRow = el(
+        "div",
+        {
+          class: "var-row var-new",
+          onfocusout: (e) => {
+            if (!e.currentTarget.contains(e.relatedTarget) && draftRow.key.trim()) run(createNew);
+          },
+          onkeydown: (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              run(createNew);
+            }
+          },
         },
-      },
-      keyInput,
-      valueInput,
-      el("label", { class: "secret-toggle" }, secret, "secret"),
-      el("button", { class: "btn-secondary", type: "submit", disabled: !canEdit }, "Add"),
+        el("span", { class: "row-grip-space" }),
+        field("key", "Add a variable"),
+        field("value", "value"),
+        el("label", { class: "secret-toggle" },
+          el("input", {
+            type: "checkbox",
+            checked: draftRow.secret,
+            onchange: (e) => {
+              draftRow.secret = e.target.checked;
+              scheduleNew();
+            },
+          }),
+          "secret",
+        ),
+        el("span"),
+      );
+    }
+
+    const count = sel.size;
+    const tools = el(
+      "div",
+      { class: "kv-tools" },
+      el("span", { class: "muted var-hint" }, canEdit ? "Changes save automatically." : ""),
+      el("span", { class: "grow" }),
+      rows.length
+        ? el("button", { class: "add-row", type: "button", title: "Copy variables (Ctrl+C)", onclick: () => run(() => copyRows(toCopy())) }, count ? `Copy ${count} selected` : "Copy all")
+        : null,
+      canEdit
+        ? el("button", { class: "add-row", type: "button", title: "Paste variables (Ctrl+V)", onclick: () => run(async () => host.pasteRows(await readClipRows())) }, "Paste")
+        : null,
+      canEdit && count
+        ? el("button", { class: "add-row danger-text", type: "button", onclick: () => run(() => deleteVars(rows.filter((v) => sel.has(v.id)))) }, `Delete ${count}`)
+        : null,
     );
 
-    return el("div", { class: "var-table" }, rowNodes, addForm);
+    host.append(...rowNodes, newRow || "", tools);
+    return host;
   }
 
   // ---------- Sharing ----------
@@ -2388,7 +2919,12 @@
   }
 
   // vars: colour and autocomplete {{variables}} (request body); off for the response.
-  function createCodeEditor({ value, readOnly, onChange = () => {}, placeholder = "", label = "Request body", vars = true }) {
+  // lint: mark the first JSON error (request body). Ctrl+/ comments lines, Ctrl+C and Ctrl+X with
+  // nothing selected copy or cut the whole line, and typing " ' ( [ { over a selection wraps it.
+  const WRAP_PAIRS = { '"': '"', "'": "'", "(": ")", "[": "]", "{": "}", "`": "`" };
+  let lineClip = null; // the last whole line copied or cut, pasted back as a line
+
+  function createCodeEditor({ value, readOnly, onChange = () => {}, placeholder = "", label = "Request body", vars = true, lint = false }) {
     const textarea = el("textarea", {
       class: "code-text",
       spellcheck: false,
@@ -2446,7 +2982,21 @@
     const wrapBtn = el("button", { class: "code-icon", type: "button", title: "Word wrap", "aria-label": "Word wrap" }, icon("wrap"));
     const tools = el("div", { class: "code-tools" }, wrapBtn, beautify);
     const area = el("div", { class: "code-area" }, gutter, el("div", { class: "code-scroll" }, layer, textarea), tools);
-    const root = el("div", { class: "code-editor" }, findBar, area);
+    // The JSON error, in words; clicking it puts the cursor on it.
+    let lintErr = null;
+    const status = el("button", {
+      class: "code-status hidden",
+      type: "button",
+      onclick: () => {
+        if (!lintErr) return;
+        textarea.focus();
+        textarea.setSelectionRange(lintErr.start, lintErr.end);
+        const line = textarea.value.slice(0, lintErr.start).split("\n").length - 1;
+        textarea.scrollTop = Math.max(0, line * 20 - textarea.clientHeight / 2);
+        syncScroll();
+      },
+    });
+    const root = el("div", { class: "code-editor" }, findBar, area, status);
 
     function drawGutter() {
       const lines = textarea.value.split("\n").length;
@@ -2468,20 +3018,23 @@
       applyWrap();
 
       const syn = rich ? syntaxRanges(text) : [];
+      drawLint(text);
+      const errs = lintErr ? [{ start: lintErr.start, end: lintErr.end }] : [];
       const varList = vars && text.length <= 1000000 ? varRanges(text, varLookup(), 5000) : [];
       const finds = find.open
         ? find.matches.map((start, i) => ({ start, end: start + find.query.length, current: i === find.current }))
         : [];
-      if (!syn.length && !varList.length && !finds.length && !rich) {
+      if (!syn.length && !varList.length && !finds.length && !errs.length && !rich) {
         layer.replaceChildren();
         syncGutterHeights();
         return;
       }
       const lines = [];
       let line = el("div", { class: "code-line" });
-      sweepRanges(text, [syn, varList, finds], (a, b, [sy, v, f]) => {
+      sweepRanges(text, [syn, varList, finds, errs], (a, b, [sy, v, f, bad]) => {
         const cls = [];
         if (sy) cls.push(sy.cls);
+        if (bad) cls.push("json-err");
         if (v) cls.push("var-tok", v.known ? "known" : "unknown");
         if (f && f.current) cls.push("current");
         text.slice(a, b).split("\n").forEach((piece, i) => {
@@ -2500,6 +3053,33 @@
       layer.replaceChildren(...lines);
       syncGutterHeights();
       syncScroll();
+    }
+
+    // First JSON error: a mark on its line number, a red squiggle, and the message under the editor.
+    function drawLint(text) {
+      lintErr = null;
+      // A body sent as JSON (lint() says so) is always checked; others when they start with { or [.
+      if (lint && !readOnly && text.length <= RICH_LIMIT) {
+        try {
+          lintErr = window.FiberlineEditing.jsonLint(text, { always: lint() });
+        } catch {
+          lintErr = null;
+        }
+      }
+      for (const node of gutter.querySelectorAll(".warn")) {
+        node.classList.remove("warn");
+        node.removeAttribute("title");
+      }
+      status.classList.toggle("hidden", !lintErr);
+      if (!lintErr) return;
+      let line = 0;
+      for (let p = text.indexOf("\n"); p !== -1 && p < lintErr.start; p = text.indexOf("\n", p + 1)) line++;
+      const num = gutter.children[line];
+      if (num) {
+        num.classList.add("warn");
+        num.title = lintErr.message;
+      }
+      status.textContent = `⚠ Line ${line + 1}: ${lintErr.message}`;
     }
 
     // Wrapped lines take several rows: each line number gets its line's height.
@@ -2638,10 +3218,36 @@
       if (!readOnly) wireVarComplete(textarea, root, caretPointTextarea);
     }
     textarea.addEventListener("scroll", syncScroll);
+    const E = window.FiberlineEditing;
+    const noSelection = () => textarea.selectionStart === textarea.selectionEnd;
+    // The current line with its newline, and where to cut so no empty line is left behind.
+    const currentLine = () => {
+      const text = textarea.value;
+      const { start, end } = E.lineRange(text, textarea.selectionStart);
+      const last = end >= text.length;
+      return { text: text.slice(start, end) + "\n", cutFrom: last && start > 0 ? start - 1 : start, cutTo: last ? end : end + 1 };
+    };
+    // A whole line copied with Ctrl+C or Ctrl+X pastes back above the cursor's line.
+    if (!readOnly) {
+      textarea.addEventListener("paste", (e) => {
+        const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+        if (!lineClip || text.replace(/\r\n/g, "\n") !== lineClip || !noSelection()) return;
+        e.preventDefault();
+        const caret = textarea.selectionStart;
+        const { start } = E.lineRange(textarea.value, caret);
+        replaceRange(textarea, start, start, lineClip);
+        textarea.setSelectionRange(caret + lineClip.length, caret + lineClip.length);
+      });
+    }
     textarea.addEventListener("keydown", (e) => {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
-      if (mod && key === "f") {
+      if (mod && !e.altKey && !e.shiftKey && key === "c" && noSelection()) {
+        e.preventDefault();
+        const line = currentLine();
+        lineClip = line.text;
+        copyText(line.text).catch((err) => toast(errText(err), "error"));
+      } else if (mod && key === "f") {
         e.preventDefault();
         openFind(false);
       } else if (mod && key === "h") {
@@ -2657,6 +3263,24 @@
         closeFind();
       } else if (readOnly) {
         // Nothing else to handle in a read-only body.
+      } else if (mod && !e.altKey && !e.shiftKey && key === "x" && noSelection()) {
+        e.preventDefault();
+        const line = currentLine();
+        lineClip = line.text;
+        copyText(line.text)
+          .then(() => replaceRange(textarea, line.cutFrom, line.cutTo, ""))
+          .catch((err) => toast(errText(err), "error"));
+      } else if (mod && !e.altKey && (e.key === "/" || e.code === "Slash" || e.code === "NumpadDivide")) {
+        e.preventDefault();
+        const r = E.toggleComment(textarea.value, textarea.selectionStart, textarea.selectionEnd);
+        replaceRange(textarea, r.from, r.to, r.text);
+        textarea.setSelectionRange(r.selStart, r.selEnd);
+      } else if (!mod && !e.altKey && WRAP_PAIRS[e.key] && !noSelection()) {
+        e.preventDefault();
+        const start = textarea.selectionStart;
+        const inner = textarea.value.slice(start, textarea.selectionEnd);
+        replaceRange(textarea, start, textarea.selectionEnd, e.key + inner + WRAP_PAIRS[e.key]);
+        textarea.setSelectionRange(start + 1, start + 1 + inner.length);
       } else if (e.key === "Tab" && !e.shiftKey && !mod) {
         e.preventDefault();
         replaceRange(textarea, textarea.selectionStart, textarea.selectionEnd, "  ");
@@ -2747,32 +3371,70 @@
     private: "Only the people it is shared with can open it.",
   };
 
-  async function openWorkspaceSettings() {
-    if (!S.workspace || S.workspace.shared_only) return toast("Open a workspace first.", "error");
-    if (S.page === "request" && !(await leaveDraft())) return;
-    S.page = "wsettings";
+  // Workspace settings and the list of all workspaces open in tabs next to the requests, so they
+  // are easy to close or come back to. They are not kept after a restart.
+  const SETTINGS_TAB = "ws-settings";
+  const ALL_WS_TAB = "all-ws";
+  const ENV_TAB = "env";
+  const PAGE_TABS = {
+    [ENV_TAB]: { page: "env", name: "Environments", icon: "◈", open: () => openEnvironmentsPage() },
+    [SETTINGS_TAB]: { page: "wsettings", name: "Workspace settings", icon: "⚙", open: () => openWorkspaceSettings() },
+    [ALL_WS_TAB]: { page: "allws", name: "All workspaces", icon: "▦", open: () => openAllWorkspaces() },
+  };
+  const pageTabOf = (page) => Object.keys(PAGE_TABS).find((id) => PAGE_TABS[id].page === page) || null;
+
+  function ensurePageTab(id) {
+    if (S.tabs.some((t) => t.id === id)) return;
+    const at = S.tabs.findIndex((t) => t.id === activeTabId());
+    S.tabs.splice(at >= 0 ? at + 1 : S.tabs.length, 0, { id, kind: "page", name: PAGE_TABS[id].name, state: null });
+  }
+
+  function wsListState() {
     S.wsPage = S.wsPage || { query: "", filter: "all", selected: new Set(), busy: false };
-    S.wsPage.selected = new Set();
-    renderAll();
+    return S.wsPage;
+  }
+
+  async function refreshWorkspaceList() {
     try {
       S.workspaces = await api("GET", "/api/workspaces/");
-      const fresh = S.workspaces.find((w) => w.id === S.workspace.id);
+      const fresh = S.workspace && S.workspaces.find((w) => w.id === S.workspace.id);
       if (fresh) S.workspace = fresh;
     } catch (err) {
       toast(errText(err), "error");
     }
-    renderWorkspaceSettings();
+  }
+
+  async function openPageTab(id) {
+    if (S.page === "request" && !(await leaveDraft())) return false;
+    ensurePageTab(id);
+    S.page = PAGE_TABS[id].page;
+    wsListState();
+    renderAll();
+    await refreshWorkspaceList();
+    renderAll();
+    return true;
+  }
+
+  async function openWorkspaceSettings() {
+    if (!S.workspace || S.workspace.shared_only) return toast("Open a workspace first.", "error");
+    await openPageTab(SETTINGS_TAB);
+  }
+
+  async function openAllWorkspaces() {
+    const fresh = !S.tabs.some((t) => t.id === ALL_WS_TAB);
+    if (fresh) wsListState().selected = new Set();
+    await openPageTab(ALL_WS_TAB);
   }
 
   function closeWorkspaceSettings() {
-    S.page = "request";
-    renderAll();
+    run(() => closeTab(SETTINGS_TAB));
   }
 
   async function setVisibility(ids, visibility) {
     const W = S.wsPage;
     W.busy = true;
     renderWorkspaceSettings();
+    renderAllWorkspaces();
     try {
       const result = await api("POST", "/api/workspaces/visibility/", { ids, visibility });
       S.workspaces = await api("GET", "/api/workspaces/");
@@ -2828,9 +3490,50 @@
         "div",
         { class: "row-actions" },
         el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => openShare("workspace") }, "Share with people…"),
+        isOwner ? el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(() => renameWorkspace(ws)) }, "Rename…") : null,
+        isOwner ? el("button", { class: "danger-link btn-small", type: "button", onclick: () => run(() => deleteWorkspace(ws)) }, "Delete workspace…") : null,
       ),
     );
 
+    redrawKeepingScroll(page, () => [
+      el(
+        "div",
+        { class: "env-page-head" },
+        el("h2", {}, "Workspace settings"),
+        el("div", { class: "row-actions" }, el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: closeWorkspaceSettings }, "Close")),
+      ),
+      el(
+        "div",
+        { class: "admin-body" },
+        current,
+        el(
+          "button",
+          { class: "link-btn", type: "button", title: "Opens in a new tab", onclick: () => run(openAllWorkspaces) },
+          "View all workspaces →",
+        ),
+      ),
+    ]);
+  }
+
+  // Redraws a page without losing its scroll position (ticking a box must not jump to the top).
+  function redrawKeepingScroll(page, build) {
+    const scrollers = [...page.querySelectorAll(".admin-body, .admin-table")].map((n) => n.scrollTop);
+    const own = page.scrollTop;
+    page.replaceChildren(...build());
+    page.querySelectorAll(".admin-body, .admin-table").forEach((n, i) => {
+      if (scrollers[i]) n.scrollTop = scrollers[i];
+    });
+    page.scrollTop = own;
+  }
+
+  // Every workspace you can see, with bulk Make public / Make private for those you administer.
+  function renderAllWorkspaces() {
+    const page = $("allws-page");
+    if (S.page !== "allws") {
+      page.replaceChildren();
+      return;
+    }
+    const W = wsListState();
     const q = W.query.trim().toLowerCase();
     const listed = S.workspaces.filter((w) => !w.shared_only);
     const shown = listed.filter((w) => (W.filter === "all" || w.visibility === W.filter) && (!q || w.name.toLowerCase().includes(q)));
@@ -2847,8 +3550,8 @@
       oninput: (e) => {
         W.query = e.target.value;
         const pos = e.target.selectionStart;
-        renderWorkspaceSettings();
-        const again = $("wsettings-page").querySelector(".admin-search");
+        renderAllWorkspaces();
+        const again = $("allws-page").querySelector(".admin-search");
         again.focus();
         again.setSelectionRange(pos, pos);
       },
@@ -2860,7 +3563,7 @@
         "aria-label": "Show",
         onchange: (e) => {
           W.filter = e.target.value;
-          renderWorkspaceSettings();
+          renderAllWorkspaces();
         },
       },
       ...[
@@ -2889,7 +3592,7 @@
       disabled: !selectable.length,
       onchange: (e) => {
         selectable.forEach((w) => (e.target.checked ? W.selected.add(w.id) : W.selected.delete(w.id)));
-        renderWorkspaceSettings();
+        renderAllWorkspaces();
       },
     });
     const row = (w) =>
@@ -2906,7 +3609,7 @@
           onchange: (e) => {
             if (e.target.checked) W.selected.add(w.id);
             else W.selected.delete(w.id);
-            renderWorkspaceSettings();
+            renderAllWorkspaces();
           },
         }),
         el("span", { title: w.name }, w.name),
@@ -2926,18 +3629,17 @@
       shown.length ? null : el("p", { class: "muted admin-empty" }, "No workspace matches."),
     );
 
-    page.replaceChildren(
+    redrawKeepingScroll(page, () => [
       el(
         "div",
         { class: "env-page-head" },
-        el("h2", {}, "Workspace settings"),
-        el("div", { class: "row-actions" }, el("button", { class: "btn-secondary btn-small", type: "button", onclick: closeWorkspaceSettings }, "Back to requests")),
+        el("h2", {}, "All workspaces"),
+        el("div", { class: "row-actions" }, el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: () => run(() => closeTab(ALL_WS_TAB)) }, "Close")),
       ),
       el(
         "div",
         { class: "admin-body" },
-        current,
-        el("h3", { class: "ws-heading" }, "All workspaces"),
+        el("p", { class: "muted" }, "Make several workspaces public or private at once. You can change the ones where you are an admin."),
         el(
           "div",
           { class: "admin-toolbar" },
@@ -2950,7 +3652,7 @@
         ),
         table,
       ),
-    );
+    ]);
   }
 
   // ---------- Users and roles (admins only) ----------
@@ -2967,6 +3669,8 @@
     "user.delete": "deleted user",
     "user.reset_password": "reset the password of",
     "workspace.visibility": "changed visibility of",
+    "workspace.rename": "renamed workspace to",
+    "workspace.delete": "deleted workspace",
     "access.revoke_workspace": "removed workspace access of",
     "access.revoke_collection": "removed collection access of",
     "password.change": "changed their password",
@@ -3480,11 +4184,14 @@
     $("env-page").classList.toggle("hidden", S.page !== "env");
     $("admin-page").classList.toggle("hidden", S.page !== "admin");
     $("wsettings-page").classList.toggle("hidden", S.page !== "wsettings");
+    $("allws-page").classList.toggle("hidden", S.page !== "allws");
     $("request-view").classList.toggle("hidden", S.page !== "request");
     renderEnvPage();
     renderAdminPage();
     renderWorkspaceSettings();
+    renderAllWorkspaces();
     renderSidebar();
+    renderTabs();
     renderHeader();
     renderSelectors();
     renderRequestBar();
@@ -3788,7 +4495,9 @@
 
   // ---------- Main area ----------
 
+  // The breadcrumb was removed (tabs took its place); the window title still names the request.
   function renderHeader() {
+    if (!$("breadcrumb")) return;
     // Each part is cut with an ellipsis on its own, so one long name cannot push the others out.
     const parts = [
       { text: S.workspace ? S.workspace.name : "—" },
@@ -3952,9 +4661,233 @@
     document.querySelector(".request-panel").classList.toggle("tall", S.reqTab === "Body" && d.bodyType === "raw");
   }
 
+  // ---------- Copy and paste of table rows (params, headers, body fields, variables) ----------
+  //
+  // Rows are selected with the handle at the left (Ctrl or Shift for more). Copy puts them on
+  // the clipboard as "key<Tab>value" lines (a disabled row starts with "// "), which pastes into
+  // any other table, a spreadsheet or Postman's bulk edit. Paste with Ctrl+V on a selected row,
+  // the Paste button, or by pasting several lines into a key or value field.
+
+  const ROWSEL = { scope: null, set: new Set(), anchor: null };
+  // The rows last copied here, with what plain text loses (secret flag, file fields).
+  let ROWCLIP = null;
+
+  function rowSelection(scope) {
+    if (ROWSEL.scope !== scope) {
+      ROWSEL.scope = scope;
+      ROWSEL.set = new Set();
+      ROWSEL.anchor = null;
+    }
+    return ROWSEL.set;
+  }
+
+  function clearRowSelection() {
+    ROWSEL.scope = null;
+    ROWSEL.set = new Set();
+    ROWSEL.anchor = null;
+  }
+
+  // ids: every row id in order. Plain click selects one row (or clears it), Ctrl toggles, Shift extends.
+  function selectRow(scope, ids, id, e) {
+    const set = rowSelection(scope);
+    if (e.shiftKey && ROWSEL.anchor !== null && ids.includes(ROWSEL.anchor)) {
+      const [a, b] = [ids.indexOf(ROWSEL.anchor), ids.indexOf(id)].sort((x, y) => x - y);
+      if (!e.ctrlKey) set.clear();
+      ids.slice(a, b + 1).forEach((x) => set.add(x));
+    } else if (e.ctrlKey || e.metaKey) {
+      if (set.has(id)) set.delete(id);
+      else set.add(id);
+      ROWSEL.anchor = id;
+    } else {
+      const only = set.size === 1 && set.has(id);
+      set.clear();
+      if (!only) set.add(id);
+      ROWSEL.anchor = id;
+    }
+  }
+
+  const oneLine = (v) => String(v ?? "").replace(/[\t\r\n]+/g, " ");
+
+  function rowsToText(rows) {
+    return rows.map((r) => `${r.enabled === false ? "// " : ""}${oneLine(r.key)}\t${oneLine(r.value)}`).join("\n");
+  }
+
+  // Accepts "key<Tab>value", "key: value" (Postman bulk edit) or a bare key, one row per line.
+  function textToRows(text) {
+    const rows = [];
+    for (const line of String(text).replace(/\r\n?/g, "\n").split("\n")) {
+      if (!line.trim()) continue;
+      let rest = line;
+      let enabled = true;
+      const off = /^\s*\/\/\s?/.exec(rest);
+      if (off) {
+        enabled = false;
+        rest = rest.slice(off[0].length);
+      }
+      let key = rest;
+      let value = "";
+      const tab = rest.indexOf("\t");
+      const colon = rest.indexOf(":");
+      if (tab >= 0) {
+        key = rest.slice(0, tab);
+        value = rest.slice(tab + 1).replace(/\t/g, " ");
+      } else if (colon > 0) {
+        key = rest.slice(0, colon);
+        value = rest.slice(colon + 1).replace(/^ /, "");
+      }
+      key = key.trim();
+      if (key) rows.push({ key, value, enabled });
+    }
+    return rows;
+  }
+
+  // Text from the clipboard as rows; the rows copied here keep their extra fields.
+  function clipRows(text) {
+    if (ROWCLIP && ROWCLIP.text === text) return clone(ROWCLIP.rows);
+    return textToRows(text);
+  }
+
+  async function copyRows(rows) {
+    if (!rows.length) return toast("Nothing to copy.");
+    const text = rowsToText(rows);
+    ROWCLIP = { text, rows: clone(rows) };
+    await copyText(text);
+    toast(`Copied ${rows.length} row${rows.length === 1 ? "" : "s"} to clipboard`, "ok", 1600);
+  }
+
+  // The Paste button. Reading the clipboard can be refused; rows copied here still paste.
+  async function readClipRows() {
+    let text = null;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      text = null;
+    }
+    if (text !== null && text !== undefined) return clipRows(text);
+    if (ROWCLIP) return clone(ROWCLIP.rows);
+    throw new Error("Could not read the clipboard. Select a row and press Ctrl+V instead.");
+  }
+
+  // Ctrl+V on a selected row (the focus is on its handle, not in a field) pastes rows.
+  document.addEventListener("paste", (e) => {
+    const active = document.activeElement;
+    const host = active && active.closest && active.closest("[data-rowtable]");
+    if (!host || isTextField(active) || !host.pasteRows) return;
+    const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+    const rows = clipRows(text);
+    if (!rows.length) return;
+    e.preventDefault();
+    host.pasteRows(rows, null);
+  });
+
+  // Several lines (or a tab) pasted into a key or value field become rows instead.
+  function rowPasteHandler(host, rowIndexOf) {
+    return (e) => {
+      const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+      if (!/[\n\t]/.test(text.replace(/\r?\n$/, "")) || !host.pasteRows) return;
+      const rows = clipRows(text);
+      if (!rows.length) return;
+      e.preventDefault();
+      host.pasteRows(rows, rowIndexOf(e.target));
+    };
+  }
+
+  function rowKeys(host, { onCopy, onDelete, onSelectAll }) {
+    host.addEventListener("keydown", (e) => {
+      if (isTextField(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        run(onCopy);
+      } else if (mod && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        onSelectAll();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && onDelete) {
+        e.preventDefault();
+        run(onDelete);
+      }
+    });
+  }
+
+  function rowGrip(selected, onSelect, label) {
+    return el(
+      "button",
+      {
+        class: "row-grip" + (selected ? " on" : ""),
+        type: "button",
+        title: "Select. Ctrl or Shift to select more; Ctrl+C to copy, Ctrl+V to paste.",
+        "aria-label": label,
+        "aria-pressed": String(selected),
+        onclick: onSelect,
+      },
+      el("span", { "aria-hidden": "true" }, "⋮⋮"),
+    );
+  }
+
   function kvTable(rows, addLabel, opts = {}) {
     const ro = viewRO();
-    const table = el("div", { class: "kv" });
+    const d = activeDraft();
+    const scope = `kv:${S.savedView ? `s${S.savedView.id}` : d.id}:${addLabel}`;
+    const sel = rowSelection(scope);
+    // Selection is by row object, so it survives re-renders until rows are added or removed.
+    for (const r of [...sel]) if (!rows.includes(r)) sel.delete(r);
+    const table = el("div", { class: "kv", "data-rowtable": "1" });
+    const redraw = (focusRow) => {
+      renderRequestPanel();
+      if (focusRow) {
+        const i = rows.indexOf(focusRow);
+        const grip = $("request-body").querySelectorAll(".kv .row-grip")[i];
+        if (grip) grip.focus();
+      }
+    };
+    const picked = () => rows.filter((r) => sel.has(r));
+    const toCopy = () => (sel.size ? picked() : rows).map((r) => ({ ...r }));
+    const plainRow = (r) => {
+      const row = { key: r.key, value: r.value || "", enabled: r.enabled !== false };
+      // File fields only go where file fields exist.
+      if (!opts.files) return r.type === "file" ? null : row;
+      if (r.type === "file") return { ...row, value: "", type: "file", src: r.src || "" };
+      return { ...row, type: "text" };
+    };
+    table.pasteRows = (incoming, atRow) => {
+      if (ro) return toast("You have read-only access here.", "error");
+      const add = incoming.map(plainRow).filter(Boolean);
+      if (!add.length) return;
+      let at = rows.length;
+      if (atRow && rows.includes(atRow)) {
+        at = rows.indexOf(atRow);
+        // Pasting into an empty row replaces it.
+        if (!(atRow.key || "").trim() && !(atRow.value || "").trim() && !atRow.src) rows.splice(at, 1);
+        else at += 1;
+      } else if (sel.size) {
+        at = Math.max(...picked().map((r) => rows.indexOf(r))) + 1;
+      }
+      rows.splice(at, 0, ...add);
+      sel.clear();
+      add.forEach((r) => sel.add(r));
+      changed();
+      redraw(add[0]);
+      toast(`Pasted ${add.length} row${add.length === 1 ? "" : "s"}`, "ok");
+    };
+    rowKeys(table, {
+      onCopy: () => copyRows(toCopy()),
+      onSelectAll: () => {
+        rows.forEach((r) => sel.add(r));
+        redraw(rows[0]);
+      },
+      onDelete: ro
+        ? null
+        : () => {
+            if (!sel.size) return;
+            const keep = rows.filter((r) => !sel.has(r));
+            rows.splice(0, rows.length, ...keep);
+            sel.clear();
+            changed();
+            redraw();
+          },
+    });
+    const onPaste = rowPasteHandler(table, (input) => rows[[...table.querySelectorAll(".kv-row")].indexOf(input.closest(".kv-row"))]);
+
     rows.forEach((row, index) => {
       const isFile = opts.files && row.type === "file";
       const typeSelect = opts.files
@@ -3985,6 +4918,7 @@
             spellcheck: false,
             autocomplete: "off",
             disabled: ro,
+            onpaste: onPaste,
             oninput: (e) => {
               row.value = e.target.value;
               changed();
@@ -3993,7 +4927,11 @@
       table.append(
         el(
           "div",
-          { class: opts.files ? "kv-row kv-row-form" : "kv-row" },
+          { class: (opts.files ? "kv-row kv-row-form" : "kv-row") + (sel.has(row) ? " selected" : "") },
+          rowGrip(sel.has(row), (e) => {
+            selectRow(scope, rows, row, e);
+            redraw(row);
+          }, `Select row ${index + 1}`),
           el("input", {
             type: "checkbox",
             class: "kv-check",
@@ -4012,6 +4950,7 @@
             spellcheck: false,
             autocomplete: "off",
             disabled: ro,
+            onpaste: onPaste,
             oninput: (e) => {
               row.key = e.target.value;
               changed();
@@ -4028,6 +4967,7 @@
               disabled: ro,
               onclick: () => {
                 rows.splice(index, 1);
+                sel.delete(row);
                 renderRequestPanel();
                 changed();
               },
@@ -4037,25 +4977,66 @@
         ),
       );
     });
-    if (!ro) {
-      table.append(
-        el(
-          "button",
-          {
-            class: "add-row",
-            type: "button",
-            onclick: () => {
-              rows.push(opts.files ? { key: "", value: "", enabled: true, type: "text" } : { key: "", value: "", enabled: true });
-              renderRequestPanel();
-              changed();
+
+    const count = sel.size;
+    const tools = el(
+      "div",
+      { class: "kv-tools" },
+      ro
+        ? null
+        : el(
+            "button",
+            {
+              class: "add-row",
+              type: "button",
+              onclick: () => {
+                rows.push(opts.files ? { key: "", value: "", enabled: true, type: "text" } : { key: "", value: "", enabled: true });
+                renderRequestPanel();
+                changed();
+              },
             },
-          },
-          `+ ${addLabel}`,
-        ),
-      );
-    } else if (!rows.length) {
-      table.append(el("p", { class: "muted" }, "None."));
-    }
+            `+ ${addLabel}`,
+          ),
+      el("span", { class: "grow" }),
+      rows.length
+        ? el(
+            "button",
+            { class: "add-row", type: "button", title: "Copy rows to paste into another request (Ctrl+C)", onclick: () => run(() => copyRows(toCopy())) },
+            count ? `Copy ${count} selected` : "Copy all",
+          )
+        : null,
+      ro
+        ? null
+        : el(
+            "button",
+            {
+              class: "add-row",
+              type: "button",
+              title: "Paste rows copied from another request (Ctrl+V)",
+              onclick: () => run(async () => table.pasteRows(await readClipRows(), null)),
+            },
+            "Paste",
+          ),
+      !ro && count
+        ? el(
+            "button",
+            {
+              class: "add-row danger-text",
+              type: "button",
+              onclick: () => {
+                const keep = rows.filter((r) => !sel.has(r));
+                rows.splice(0, rows.length, ...keep);
+                sel.clear();
+                changed();
+                redraw();
+              },
+            },
+            `Delete ${count}`,
+          )
+        : null,
+    );
+    if (ro && !rows.length) table.append(el("p", { class: "muted" }, "None."));
+    table.append(tools);
     return table;
   }
 
@@ -4115,6 +5096,11 @@
         value: d.bodyRaw,
         readOnly: ro,
         placeholder: '{ "key": "value" }',
+        // Checked as JSON when the Content-Type is JSON or not set (JSON is the default).
+        lint: () => {
+          const type = d.headers.filter((h) => h.enabled !== false && (h.key || "").trim().toLowerCase() === "content-type").pop();
+          return !type || window.FiberlineSnippets.isJsonType(type.value);
+        },
         onChange: (text) => {
           d.bodyRaw = text;
           changed();
@@ -4347,6 +5333,24 @@
     if (d.bodyType === "raw") {
       body = d.bodyRaw;
       if (body && !hasHeader("content-type")) headers.push({ key: "Content-Type", value: "application/json" });
+      // As in Postman, // and /* */ comments in a JSON body are removed before it is sent. With
+      // another Content-Type (often text/plain from an import) they go too when what is left is JSON.
+      const type = headers.filter((h) => h.key.toLowerCase() === "content-type").pop();
+      if (body && type) {
+        const stripped = window.FiberlineSnippets.stripJsonComments(body);
+        if (stripped !== body) {
+          let json = window.FiberlineSnippets.isJsonType(type.value);
+          if (!json) {
+            try {
+              JSON.parse(stripped);
+              json = true;
+            } catch {
+              json = false;
+            }
+          }
+          if (json) body = stripped;
+        }
+      }
     } else if (d.bodyType === "x-www-form-urlencoded") {
       const params = new URLSearchParams();
       for (const f of d.bodyFields) {
@@ -4490,14 +5494,27 @@
 
     S.lastSent = snapshotOf(S.draft);
     S.sending = true;
+    const draft = S.draft;
+    // The person may switch tabs while waiting: the response goes to the tab that sent it.
+    const deliver = (res) => {
+      if (S.draft === draft) S.response = res;
+      else {
+        const tab = S.tabs.find((t) => t.state && t.state.draft === draft);
+        if (tab) {
+          tab.state.response = res;
+          tab.state.resTab = "Body";
+        }
+      }
+    };
     renderRequestBar();
     try {
       // Sent by the Rust side without Fiberline's session, so the API under test never sees it.
-      S.response = await invoke("send_request", { input: request });
-      entry.response = S.response;
+      const res = await invoke("send_request", { input: request });
+      entry.response = res;
+      deliver(res);
     } catch (err) {
       entry.error = asFailure(err);
-      S.response = { error: entry.error.message, failure: entry.error };
+      deliver({ error: entry.error.message, failure: entry.error });
     } finally {
       S.sending = false;
       logConsole(entry);
@@ -4571,15 +5588,18 @@
     const copy = el(
       "button",
       {
-        class: "btn-secondary btn-small",
+        class: "snip-close snip-copy",
         type: "button",
-        title: "Copy the snippet",
+        title: "Copy to clipboard",
+        "aria-label": "Copy the snippet to the clipboard",
         onclick: () => {
-          if (SNIP.code) copyText(SNIP.code).catch((err) => toast(errText(err), "error"));
+          if (!SNIP.code) return;
+          copyText(SNIP.code)
+            .then(() => toast("Copied to clipboard", "ok", 1600))
+            .catch((err) => toast(errText(err), "error"));
         },
       },
       icon("copy"),
-      " Copy",
     );
     const close = el("button", { class: "snip-close", type: "button", title: "Close", "aria-label": "Close code snippet", onclick: () => setSnippetOpen(false) }, icon("close"));
     const secrets = el("input", {
@@ -4591,8 +5611,8 @@
       },
     });
     $("snippet-panel").replaceChildren(
-      el("div", { class: "snip-head" }, el("strong", { class: "grow-text" }, "Code snippet"), close),
-      el("div", { class: "snip-tools" }, select, el("span", { class: "grow" }), copy),
+      el("div", { class: "snip-head" }, el("strong", { class: "grow-text" }, "Code snippet"), copy, close),
+      el("div", { class: "snip-tools" }, select),
       SNIP.codeBox,
       el("label", { class: "secret-toggle snip-secrets" }, secrets, "Include secret values"),
       SNIP.note,
@@ -4611,7 +5631,7 @@
     $("code-btn").setAttribute("aria-pressed", String(SNIP.open));
     $("code-btn").classList.toggle("on", SNIP.open);
     $("snippet-panel").classList.toggle("hidden", !show);
-    $("app-view").classList.toggle("snip-open", show);
+    $("snippet-resize").classList.toggle("hidden", !show);
     if (!show) return;
     mountSnippet();
 
@@ -4623,11 +5643,22 @@
       problem = errText(err);
     }
     SNIP.code = code;
-    const lines = code ? code.replace(/\n$/, "").split("\n") : [];
+    // Coloured tokens, split into numbered lines (a token such as a body string can span lines).
+    const lines = [[]];
+    if (code) {
+      for (const t of window.FiberlineSnippets.highlight(SNIP.lang, code.replace(/\n$/, ""))) {
+        t.text.split("\n").forEach((part, k) => {
+          if (k) lines.push([]);
+          if (part) lines[lines.length - 1].push(t.cls ? el("span", { class: t.cls }, part) : part);
+        });
+      }
+    }
     SNIP.codeBox.replaceChildren(
       ...(problem
         ? [el("p", { class: "muted" }, problem)]
-        : lines.map((line, i) => el("div", { class: "snip-line", "data-n": String(i + 1) }, line === "" ? " " : line))),
+        : code
+          ? lines.map((parts, i) => el("div", { class: "snip-line", "data-n": String(i + 1) }, el("span", {}, ...(parts.length ? parts : [" "]))))
+          : []),
     );
     SNIP.note.textContent = SNIP.secrets
       ? "Contains secret values. Do not paste it into chats or tickets."
@@ -4973,6 +6004,97 @@
 
   // ---------- Titlebar and account menu ----------
 
+  // ---------- Hide or show the left sidebar (Ctrl+B), kept on this computer ----------
+
+  function applySidebar() {
+    const hidden = localStorage.getItem("fl.sidebar.hidden") === "1";
+    $("app-view").classList.toggle("sidebar-hidden", hidden);
+    const btn = $("sidebar-btn");
+    btn.setAttribute("aria-pressed", String(!hidden));
+    btn.title = hidden ? "Show sidebar (Ctrl+B)" : "Hide sidebar (Ctrl+B)";
+    btn.setAttribute("aria-label", btn.title);
+    btn.replaceChildren(icon("sidebar"));
+  }
+
+  function toggleSidebar() {
+    const hidden = localStorage.getItem("fl.sidebar.hidden") === "1";
+    localStorage.setItem("fl.sidebar.hidden", hidden ? "0" : "1");
+    closePopover();
+    applySidebar();
+  }
+
+  // ---------- Resizable panes ----------
+  //
+  // The sidebar, the code snippet and the body/response split can be dragged a little either way
+  // (limits below). Sizes are kept on this computer; double-click a handle to reset it.
+
+  const PANES = {
+    sidebar: { handle: "sidebar-resize", box: "app-view", prop: "--sidebar-w", min: 200, max: 420, unit: "px" },
+    snippet: { handle: "snippet-resize", box: "work-area", prop: "--snip-w", min: 300, max: 640, unit: "px" },
+    split: { handle: "split-resize", box: "work-main", prop: "--req-h", min: 25, max: 70, unit: "%" },
+  };
+
+  function paneLimit(name) {
+    const p = PANES[name];
+    let max = p.max;
+    // Always leave room for the request area.
+    if (name === "sidebar") max = Math.min(max, Math.max(p.min, window.innerWidth * 0.35));
+    if (name === "snippet") max = Math.min(max, Math.max(p.min, $("work-area").clientWidth - 380));
+    return [p.min, max];
+  }
+
+  function setPane(name, value, save = true) {
+    const p = PANES[name];
+    const box = $(p.box);
+    if (value === null) {
+      box.style.removeProperty(p.prop);
+      localStorage.removeItem(`fl.pane.${name}`);
+      return;
+    }
+    const [min, max] = paneLimit(name);
+    const v = Math.round(Math.min(Math.max(value, min), max) * 10) / 10;
+    box.style.setProperty(p.prop, `${v}${p.unit}`);
+    if (save) localStorage.setItem(`fl.pane.${name}`, String(v));
+  }
+
+  function initPanes() {
+    for (const name of Object.keys(PANES)) {
+      const p = PANES[name];
+      const saved = Number(localStorage.getItem(`fl.pane.${name}`));
+      if (saved) $(p.box).style.setProperty(p.prop, `${Math.min(Math.max(saved, p.min), p.max)}${p.unit}`);
+      const handle = $(p.handle);
+      handle.addEventListener("dblclick", () => setPane(name, null));
+      handle.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        const box = $(p.box);
+        const startX = ev.clientX;
+        const startW = name === "sidebar" ? $("sidebar").getBoundingClientRect().width : $("snippet-panel").getBoundingClientRect().width;
+        const axis = name === "split" ? "y" : "x";
+        document.body.classList.add("resizing", `resizing-${axis}`);
+        handle.classList.add("dragging");
+        const move = (m) => {
+          if (name === "sidebar") setPane(name, startW + (m.clientX - startX), false);
+          else if (name === "snippet") setPane(name, startW - (m.clientX - startX), false);
+          else {
+            const rect = box.getBoundingClientRect();
+            setPane(name, ((m.clientY - rect.top - 6) / rect.height) * 100, false);
+          }
+        };
+        const up = () => {
+          document.removeEventListener("mousemove", move);
+          document.removeEventListener("mouseup", up);
+          document.body.classList.remove("resizing", `resizing-${axis}`);
+          handle.classList.remove("dragging");
+          const value = parseFloat(box.style.getPropertyValue(p.prop));
+          if (value) localStorage.setItem(`fl.pane.${name}`, String(value));
+        };
+        document.addEventListener("mousemove", move);
+        document.addEventListener("mouseup", up);
+      });
+    }
+  }
+
   // Theme preference: "light", "dark" or "system" (follows Windows). Kept on this machine.
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -4981,10 +6103,103 @@
     return ["light", "dark", "system"].includes(value) ? value : "system";
   }
 
+  // Colour palettes, one chosen for light mode and one for dark mode. Colours live in styles.css;
+  // these swatches only preview them: [background, sidebar, text, accent].
+  const PALETTES = {
+    light: [
+      { id: "default", name: "Default", sw: ["#ffffff", "#f7f6f3", "#37352f", "#2383e2"] },
+      { id: "paper", name: "Warm paper", sw: ["#fbf8f1", "#f3eee2", "#3b3426", "#b0601a"] },
+      { id: "slate", name: "Cool slate", sw: ["#ffffff", "#f3f5f8", "#1e293b", "#4f46e5"] },
+      { id: "solar", name: "Solarised", sw: ["#fdf6e3", "#eee8d5", "#3d525a", "#1f76b4"] },
+      { id: "rose", name: "Rose", sw: ["#fffafa", "#fbf0f1", "#3d2b2e", "#be3866"] },
+    ],
+    dark: [
+      { id: "default", name: "Default", sw: ["#191919", "#202020", "#e3e3e1", "#2e8ae6"] },
+      { id: "midnight", name: "Midnight blue", sw: ["#0f172a", "#111b31", "#e2e8f0", "#3b82f6"] },
+      { id: "black", name: "Pure black", sw: ["#000000", "#0a0a0a", "#e6e6e6", "#2e8ae6"] },
+      { id: "nord", name: "Arctic night", sw: ["#2e3440", "#2a2f3a", "#e5e9f0", "#88c0d0"] },
+      { id: "dusk", name: "Dusk violet", sw: ["#1e1b2e", "#221f34", "#e8e4f5", "#a78bfa"] },
+    ],
+  };
+
+  function paletteFor(mode) {
+    const id = localStorage.getItem(`fl.palette.${mode}`);
+    return PALETTES[mode].some((p) => p.id === id) ? id : "default";
+  }
+
+  const paint = (node, styles) => {
+    Object.assign(node.style, styles);
+    return node;
+  };
+
+  function openThemePicker() {
+    let dlg = null;
+    const draw = () => {
+      const current = document.documentElement.dataset.theme;
+      const group = (mode, title) =>
+        el(
+          "section",
+          { class: "theme-group" },
+          el("h3", {}, title),
+          el(
+            "div",
+            { class: "theme-grid" },
+            PALETTES[mode].map((p) => {
+              const on = paletteFor(mode) === p.id;
+              return el(
+                "button",
+                {
+                  class: "theme-card" + (on ? " on" : ""),
+                  type: "button",
+                  "aria-pressed": String(on),
+                  onclick: () => {
+                    localStorage.setItem(`fl.palette.${mode}`, p.id);
+                    // Picking a palette of the other mode switches to that mode.
+                    if (current !== mode) setTheme(mode);
+                    else applyTheme();
+                    body.replaceChildren(...draw());
+                  },
+                },
+                // Styles set through the DOM: the app's CSP refuses inline style attributes.
+                paint(
+                  el(
+                    "span",
+                    { class: "theme-swatch" },
+                    paint(el("span"), { background: p.sw[1] }),
+                    el(
+                      "span",
+                      {},
+                      paint(el("i"), { background: p.sw[2], width: "80%" }),
+                      paint(el("i"), { background: p.sw[2], opacity: "0.45", width: "60%" }),
+                      paint(el("i"), { background: p.sw[3], width: "40%" }),
+                    ),
+                  ),
+                  { background: p.sw[0] },
+                ),
+                el("span", { class: "theme-name" }, on ? "✓ " : "", p.name),
+              );
+            }),
+          ),
+        );
+      return [
+        group("light", "Light mode"),
+        group("dark", "Dark mode"),
+        el("p", { class: "muted" }, "The sun and moon button switches between your light and dark choice. Kept on this computer."),
+      ];
+    };
+    const body = el("div", { class: "dialog-body" }, ...draw());
+    dlg = showDialog("Colour themes", body);
+    return dlg;
+  }
+
   function applyTheme() {
     const pref = themePref();
     const dark = pref === "dark" || (pref === "system" && darkQuery.matches);
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    const mode = dark ? "dark" : "light";
+    document.documentElement.dataset.theme = mode;
+    const palette = paletteFor(mode);
+    if (palette === "default") delete document.documentElement.dataset.palette;
+    else document.documentElement.dataset.palette = palette;
     const button = $("theme-btn");
     if (button) {
       button.replaceChildren(icon(dark ? "sun" : "moon"));
@@ -5015,6 +6230,7 @@
         { label: "Environments and variables", disabled: !signedIn || !S.workspace, action: openEnvironmentsPage },
         { label: "Share workspace…", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: () => openShare("workspace") },
         { label: "Workspace settings", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: openWorkspaceSettings },
+        { label: "All workspaces", disabled: !signedIn, action: openAllWorkspaces },
         { label: "Console", hint: "Ctrl+Alt+C", disabled: !signedIn, action: () => toggleConsole() },
         { label: "Certificate exceptions…", action: openTlsExceptions },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
@@ -5024,6 +6240,7 @@
         { label: "Light theme", checked: pref === "light", action: () => setTheme("light") },
         { label: "Dark theme", checked: pref === "dark", action: () => setTheme("dark") },
         { label: "Use system theme", checked: pref === "system", action: () => setTheme("system") },
+        { label: "Colour themes…", action: openThemePicker },
         "-",
         { label: "Sign out", disabled: !signedIn, action: signOut },
         { label: "Exit", hint: "Alt+F4", action: closeWindow },
@@ -5360,6 +6577,19 @@
     };
 
     initTitlebar();
+    initPanes();
+    applySidebar();
+    $("sidebar-btn").onclick = toggleSidebar;
+    // The tab strip has no scrollbar: the mouse wheel scrolls it sideways.
+    $("req-tabs").addEventListener(
+      "wheel",
+      (e) => {
+        if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+        e.preventDefault();
+        $("req-tabs").scrollLeft += e.deltaY;
+      },
+      { passive: false },
+    );
     $("workspace-picker").onclick = openWorkspacePicker;
     $("env-select").onchange = (e) =>
       run(async () => {
@@ -5381,6 +6611,10 @@
         e.preventDefault();
         toggleConsole();
       }
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b" && S.me) {
+        e.preventDefault();
+        toggleSidebar();
+      }
       if (mod && e.key.toLowerCase() === "n" && S.me) {
         e.preventDefault();
         openNewDialog();
@@ -5388,6 +6622,15 @@
       if (mod && e.key.toLowerCase() === "s") {
         e.preventDefault();
         run(saveDraft);
+      }
+      if (mod && !e.altKey && e.key.toLowerCase() === "w" && S.me) {
+        e.preventDefault();
+        const id = activeTabId();
+        if (id) run(() => closeTab(id));
+      }
+      if (e.ctrlKey && e.key === "Tab" && S.me && (S.page === "request" || pageTabOf(S.page))) {
+        e.preventDefault();
+        cycleTab(e.shiftKey ? -1 : 1);
       }
     });
 

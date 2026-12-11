@@ -6,6 +6,7 @@
     <title>Fiberline</title>
     <link rel="stylesheet" href="styles.css" />
     <script src="snippets.js" defer></script>
+    <script src="editing.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -52,7 +53,7 @@
 
     <!-- Main app -->
     <div id="app-view" class="app hidden">
-      <aside class="sidebar">
+      <aside class="sidebar" id="sidebar">
         <div class="workspace">
           <button id="workspace-picker" class="ws-picker grow" type="button" aria-haspopup="listbox" aria-label="Workspace">
             <span id="workspace-name" class="grow-text">No workspace</span>
@@ -66,9 +67,11 @@
         <div id="collection-list"></div>
       </aside>
 
+      <div id="sidebar-resize" class="pane-resize pane-resize-x sidebar-resize" title="Drag to resize. Double-click to reset." aria-hidden="true"></div>
+
       <main class="main">
         <header class="page-header topbar">
-          <div class="breadcrumb" id="breadcrumb"></div>
+          <nav id="req-tabs" class="req-tabs hidden" role="tablist" aria-label="Open tabs"></nav>
           <div class="topbar-actions">
             <div id="presence" class="presence hidden" role="group" aria-label="Online now"></div>
             <select id="env-select" class="select" aria-label="Environment"></select>
@@ -79,6 +82,7 @@
         <section id="env-page" class="env-page hidden" aria-label="Environments and variables"></section>
         <section id="admin-page" class="env-page admin-page hidden" aria-label="Users and roles"></section>
         <section id="wsettings-page" class="env-page admin-page hidden" aria-label="Workspace settings"></section>
+        <section id="allws-page" class="env-page admin-page hidden" aria-label="All workspaces"></section>
 
         <div id="request-view" class="request-view">
         <div id="saved-banner" class="saved-banner hidden"></div>
@@ -100,25 +104,33 @@
           <button id="delete-request" class="danger-link" type="button">Delete</button>
         </div>
 
-        <section class="panel request-panel">
-          <div class="tabs" id="request-tabs" role="tablist"></div>
-          <div class="tab-body" id="request-body"></div>
-        </section>
+        <!-- Body and response, with the code snippet beside them (not beside the rows above). -->
+        <div class="work-area" id="work-area">
+          <div class="work-main" id="work-main">
+            <section class="panel request-panel">
+              <div class="tabs" id="request-tabs" role="tablist"></div>
+              <div class="tab-body" id="request-body"></div>
+            </section>
 
-        <section class="panel response-panel">
-          <div class="response-head">
-            <div class="tabs" id="response-tabs" role="tablist"></div>
-            <div class="response-meta" id="response-meta"></div>
+            <div id="split-resize" class="pane-resize pane-resize-y" title="Drag to resize. Double-click to reset." aria-hidden="true"></div>
+
+            <section class="panel response-panel">
+              <div class="response-head">
+                <div class="tabs" id="response-tabs" role="tablist"></div>
+                <div class="response-meta" id="response-meta"></div>
+              </div>
+              <div class="response-body" id="response-body"></div>
+            </section>
           </div>
-          <div class="response-body" id="response-body"></div>
-        </section>
+          <div id="snippet-resize" class="pane-resize pane-resize-x hidden" title="Drag to resize. Double-click to reset." aria-hidden="true"></div>
+          <aside id="snippet-panel" class="snippet-panel hidden" aria-label="Code snippet"></aside>
+        </div>
         </div>
       </main>
 
-      <aside id="snippet-panel" class="snippet-panel hidden" aria-label="Code snippet"></aside>
-
       <section id="console-panel" class="console-panel hidden" aria-label="Console"></section>
       <footer class="statusbar">
+        <button id="sidebar-btn" class="status-btn status-icon" type="button" title="Hide sidebar (Ctrl+B)" aria-pressed="true"></button>
         <button id="console-btn" class="status-btn" type="button" title="Console (Ctrl+Alt+C)" aria-pressed="false">
           Console <span id="console-badge" class="console-badge hidden"></span>
         </button>
