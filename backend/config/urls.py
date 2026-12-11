@@ -10,4 +10,5 @@ urlpatterns = [
     path("api/me/", me, name="me"),
     path("api/", include("accounts.urls")),
     path("api/", include("workspaces.urls")),
+    path("api/", include("feedback.urls")),
 ]
