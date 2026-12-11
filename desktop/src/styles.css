@@ -265,16 +265,15 @@ textarea {
 }
 
 /* Panels and tabs */
+/* Sections are separated by space, not boxes. Only the tab underline and the editors' fill remain. */
 .panel {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
+  background: transparent;
   min-height: 0;
 }
 
+/* Same height on every tab (Params, Headers, Body, Auth), so the response below never jumps. */
 .request-panel {
-  flex: 0 0 auto;
-  max-height: var(--req-h, 42%);
+  flex: 0 0 var(--req-h, 48%);
   display: flex;
   flex-direction: column;
 }
@@ -289,7 +288,7 @@ textarea {
 .tabs {
   display: flex;
   gap: 2px;
-  padding: 0 8px;
+  padding: 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -314,15 +313,16 @@ textarea {
 }
 
 .tab-body {
-  padding: 12px;
+  padding: 12px 3px; /* room for focus glows, which overflow:auto would clip */
   overflow: auto;
+  flex: 1;
+  min-height: 0;
 }
 
 .response-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-right: 12px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -341,7 +341,7 @@ textarea {
 .response-body {
   flex: 1;
   overflow: auto;
-  padding: 12px;
+  padding: 12px 3px;
 }
 
 /* Key / value editor */
@@ -978,20 +978,19 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   display: flex;
   height: 260px;
   min-height: 120px;
-  border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--bg-subtle);
   overflow: hidden;
   resize: vertical;
 }
-.code-area:focus-within { border-color: var(--accent); }
+/* Drawn inside the box: an outer ring would be clipped by the panel around it. */
+.code-area:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
 .code-gutter {
   flex: none;
   min-width: 40px;
   padding: 8px 8px 8px 6px;
   overflow: hidden;
-  background: var(--bg-subtle);
-  border-right: 1px solid var(--border);
+  background: transparent;
   color: var(--text-faint);
   font: 13px/20px var(--mono);
   text-align: right;
@@ -1085,7 +1084,6 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .remember { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-muted); cursor: pointer; }
 
 /* Body tab with the raw editor: the panel takes half the height and the editor fills it. */
-.request-panel.tall { flex: 0 0 var(--req-h, 48%); max-height: none; }
 .request-panel.tall .tab-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .request-panel.tall .body-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .request-panel.tall .body-panel > .select { align-self: flex-start; }
@@ -1565,7 +1563,7 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .code-btn.on { background: var(--bg-hover); }
 .snippet-panel {
   flex: 0 0 var(--snip-w, 380px); display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; overflow: hidden;
-  padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg);
+  padding: 0 0 0 4px;
 }
 .snip-head { display: flex; align-items: center; gap: 8px; }
 .snip-close { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); cursor: pointer; }
@@ -1575,7 +1573,7 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .snip-close svg { width: 15px; height: 15px; }
 .snip-head { gap: 4px; }
 .snip-code {
-  flex: 1; min-height: 120px; overflow: auto; padding: 10px 0; border: 1px solid var(--border); border-radius: var(--radius);
+  flex: 1; min-height: 120px; overflow: auto; padding: 10px 0; border-radius: var(--radius);
   background: var(--bg-subtle);
 }
 .snip-code > .muted { padding: 0 12px; }
@@ -1672,13 +1670,9 @@ body.resizing-y, body.resizing-y * { cursor: ns-resize !important; }
 
 /* ---------- Colour themes (a palette per light and dark mode; default is the Notion look) ---------- */
 :root[data-theme="light"][data-palette="paper"] { --bg: #fbf8f1; --bg-sidebar: #f3eee2; --bg-hover: #ebe4d4; --bg-subtle: #f7f3e9; --text: #3b3426; --text-muted: #7a6f5e; --text-faint: #b3a994; --border: #e7dfcd; --border-strong: #d5c9b0; --accent: #b0601a; --accent-hover: #934f14; --ok: #4f7a28; --info: #2f6f8f; --warn: #c0651a; --danger: #c23b2e; --var-known: #4f7a28; --syn-key: #2f6f8f; --syn-str: #4f7a28; --syn-num: #b0601a; --syn-lit: #8a4f9e; --folder: #a08a62; }
-:root[data-theme="light"][data-palette="slate"] { --bg: #ffffff; --bg-sidebar: #f3f5f8; --bg-hover: #e8ecf2; --bg-subtle: #f8fafc; --text: #1e293b; --text-muted: #64748b; --text-faint: #a3afc0; --border: #e2e8f0; --border-strong: #cbd5e1; --accent: #4f46e5; --accent-hover: #4338ca; --ok: #047857; --info: #0369a1; --warn: #c2410c; --danger: #dc2626; --var-known: #047857; --syn-key: #4f46e5; --syn-str: #047857; --syn-num: #c2410c; --syn-lit: #9333ea; --folder: #8796ab; }
-:root[data-theme="light"][data-palette="solar"] { --bg: #fdf6e3; --bg-sidebar: #eee8d5; --bg-hover: #e5dec6; --bg-subtle: #f8f1dc; --text: #3d525a; --text-muted: #6c7f84; --text-faint: #a8b1a9; --border: #e4dcc3; --border-strong: #d2c8a8; --accent: #1f76b4; --accent-hover: #195f92; --ok: #5c7a00; --info: #1f76b4; --warn: #b55a12; --danger: #c9302c; --var-known: #5c7a00; --syn-key: #1f76b4; --syn-str: #5c7a00; --syn-num: #b5470f; --syn-lit: #5d61b5; --folder: #a99a6c; }
-:root[data-theme="light"][data-palette="rose"] { --bg: #fffafa; --bg-sidebar: #fbf0f1; --bg-hover: #f5e3e5; --bg-subtle: #fff5f6; --text: #3d2b2e; --text-muted: #836a6f; --text-faint: #c4aeb2; --border: #f0dfe1; --border-strong: #e2c8cc; --accent: #be3866; --accent-hover: #9f2d55; --ok: #2f7d5b; --info: #2c6d99; --warn: #c0661a; --danger: #d1342f; --var-known: #2f7d5b; --syn-key: #2c6d99; --syn-str: #2f7d5b; --syn-num: #c0661a; --syn-lit: #be3866; --folder: #b08890; }
-:root[data-theme="dark"][data-palette="midnight"] { --bg: #0f172a; --bg-sidebar: #111b31; --bg-hover: #1e293b; --bg-subtle: #131d34; --text: #e2e8f0; --text-muted: #94a3b8; --text-faint: #55627a; --border: #1f2b44; --border-strong: #2c3a57; --accent: #3b82f6; --accent-hover: #60a5fa; --ok: #34d399; --info: #38bdf8; --warn: #fbbf24; --danger: #f87171; --var-known: #34d399; --syn-key: #7dd3fc; --syn-str: #86efac; --syn-num: #fdba74; --syn-lit: #c4b5fd; --folder: #94a3b8; }
+/* Warm paper, dark: the same warm browns as the light palette, lit from behind. */
+:root[data-theme="dark"][data-palette="paper"] { --bg: #1f1b16; --bg-sidebar: #26211b; --bg-hover: #342d25; --bg-subtle: #231f19; --text: #e9e1d2; --text-muted: #a89c88; --text-faint: #6b6155; --border: #342e26; --border-strong: #463e33; --accent: #e0904a; --accent-hover: #eba466; --on-accent: #1f1b16; --ok: #9bc26a; --info: #6fb1cf; --warn: #e8a24d; --danger: #ef7b6e; --var-known: #9bc26a; --syn-key: #6fb1cf; --syn-str: #9bc26a; --syn-num: #e8a24d; --syn-lit: #c79ad8; --folder: #b59d72; }
 :root[data-theme="dark"][data-palette="black"] { --bg: #000000; --bg-sidebar: #0a0a0a; --bg-hover: #1a1a1a; --bg-subtle: #0d0d0d; --text: #e6e6e6; --text-muted: #9a9a9a; --text-faint: #555555; --border: #222222; --border-strong: #333333; --accent: #2e8ae6; --accent-hover: #4a9bec; --folder: #b8a47e; }
-:root[data-theme="dark"][data-palette="nord"] { --bg: #2e3440; --bg-sidebar: #2a2f3a; --bg-hover: #3b4252; --bg-subtle: #313744; --text: #e5e9f0; --text-muted: #a3abbb; --text-faint: #677084; --border: #3b4252; --border-strong: #4c566a; --accent: #88c0d0; --accent-hover: #9fd0de; --on-accent: #1f2430; --ok: #a3be8c; --info: #81a1c1; --warn: #ebcb8b; --danger: #e5848b; --var-known: #a3be8c; --syn-key: #81a1c1; --syn-str: #a3be8c; --syn-num: #d08770; --syn-lit: #b48ead; --folder: #a3abbb; }
-:root[data-theme="dark"][data-palette="dusk"] { --bg: #1e1b2e; --bg-sidebar: #221f34; --bg-hover: #2e2a45; --bg-subtle: #232038; --text: #e8e4f5; --text-muted: #a29cbc; --text-faint: #615b7d; --border: #2f2b46; --border-strong: #403a5e; --accent: #a78bfa; --accent-hover: #c4b5fd; --on-accent: #1e1b2e; --ok: #6ee7b7; --info: #7dd3fc; --warn: #fcd34d; --danger: #fb7185; --var-known: #6ee7b7; --syn-key: #93c5fd; --syn-str: #86efac; --syn-num: #fdba74; --syn-lit: #f0abfc; --folder: #a29cbc; }
 .theme-group h3 { margin: 0 0 8px; font-size: 13px; color: var(--text-muted); font-weight: 600; }
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
 .theme-card {
@@ -1750,3 +1744,62 @@ body.resizing-y, body.resizing-y * { cursor: ns-resize !important; }
    text (fixed height, or flex in the panel), popups live on <body>, and it clips anyway, so
    strict containment changes nothing visible. */
 .code-area { contain: strict; }
+
+/* Feedback */
+.titlebar-btn.active { color: var(--accent); background: var(--bg-hover); }
+.fb-badge {
+  display: inline-block; flex: none; font-size: 11px; font-weight: 600; line-height: 1; padding: 4px 8px;
+  border-radius: 999px; border: 1px solid transparent; white-space: nowrap;
+  --fb: #787774; background: color-mix(in srgb, var(--fb) 16%, transparent); color: color-mix(in srgb, var(--fb) 78%, var(--text));
+}
+.fb-badge.fb-bug { --fb: #e03e3e; }
+.fb-badge.fb-feature { --fb: #2383e2; }
+.fb-badge.fb-suggestion { --fb: #9065b0; }
+.fb-badge.fb-enhancement { --fb: #0f7b6c; }
+.fb-badge.choice { cursor: pointer; padding: 6px 12px; font-size: 12px; opacity: 0.7; }
+.fb-badge.choice:hover { opacity: 1; }
+.fb-badge.choice.selected { opacity: 1; border-color: var(--fb); }
+.fb-kinds { display: flex; flex-wrap: wrap; gap: 8px; }
+.fb-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 64px 16px; color: var(--text-muted); }
+.fb-empty p { margin: 0; }
+.fb-row {
+  display: grid; grid-template-columns: 112px minmax(0, 1fr) 110px 120px 90px; align-items: center; gap: 12px;
+  padding: 10px 12px; border: 0; border-top: 1px solid var(--border); background: transparent; text-align: left; cursor: pointer; width: 100%;
+}
+.fb-row.admin { grid-template-columns: 112px minmax(0, 1fr) minmax(90px, 160px) 110px 90px; }
+.fb-row:first-child { border-top: 0; }
+.fb-row:hover { background: var(--bg-hover); }
+.fb-row > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-row-when { text-align: right; font-size: 12px; }
+.status-pill.fb-wait { background: color-mix(in srgb, #d9730d 18%, transparent); color: color-mix(in srgb, #d9730d 85%, var(--text)); }
+.fb-text { width: 100%; resize: vertical; min-height: 80px; font: inherit; line-height: 1.5; }
+.fb-ticket { overflow-y: auto; }
+.fb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; margin-top: -8px; }
+.fb-thread { display: flex; flex-direction: column; gap: 12px; }
+.fb-msg { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.fb-msg.staff { background: var(--bg-hover); }
+.fb-msg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.fb-msg-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.fb-staff { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.fb-msg-body { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.fb-thumbs, .fb-attach-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+.fb-thumb {
+  width: 120px; height: 84px; padding: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+  background: var(--bg-hover); cursor: zoom-in; display: grid; place-items: center;
+}
+.fb-thumb.loading { cursor: progress; }
+.fb-thumb.failed { cursor: default; }
+.fb-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.fb-thumb.loading img, .fb-thumb.failed img { display: none; }
+.fb-attach { position: relative; width: 84px; height: 60px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.fb-attach img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fb-attach-remove {
+  position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65); color: #fff; display: grid; place-items: center; cursor: pointer;
+}
+.fb-attach-remove .icon { width: 10px; height: 10px; }
+.fb-composer { display: flex; flex-direction: column; gap: 8px; padding-bottom: 16px; }
+.fb-lightbox { padding: 12px; max-height: 76vh; overflow: auto; text-align: center; }
+.fb-lightbox img { max-width: 100%; height: auto; }
+.dialog:has(.fb-lightbox) { width: min(1000px, 94vw); }

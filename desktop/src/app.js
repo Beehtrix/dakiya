@@ -82,6 +82,7 @@
     copy: "M5.75 5.75h7.5v7.5h-7.5zM3.25 10.25h-.5v-7.5h7.5v.5",
     check: "M3 8.5l3 3 7-7",
     wrap: "M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H8.5M10 10.5L8.5 12l1.5 1.5M2.5 12h3",
+    bulb: "M8 1.75a4.25 4.25 0 0 0-2.5 7.7c.5.4.75.9.75 1.55v.25h3.5V11c0-.65.25-1.15.75-1.55A4.25 4.25 0 0 0 8 1.75zM6.25 13.25h3.5M7 14.75h2",
   };
 
   function icon(name, cls = "") {
@@ -496,7 +497,7 @@
     ]);
     S.collections = collections;
     S.environments = environments;
-    S.tabs = S.tabs.filter((t) => collections.some((c) => c.id === t.collectionId));
+    S.tabs = S.tabs.filter((t) => t.kind === "page" || collections.some((c) => c.id === t.collectionId));
     if (pageTabOf(S.page)) ensurePageTab(pageTabOf(S.page));
     const active = S.tabs.find((t) => t.id === remembered.active);
     if (active) {
@@ -950,9 +951,13 @@
     try {
       const data = JSON.parse(localStorage.getItem(tabsKey(workspaceId)) || "{}");
       const tabs = (Array.isArray(data.tabs) ? data.tabs : [])
-        .filter((t) => t && Number.isInteger(t.id) && Number.isInteger(t.collectionId))
+        .filter((t) => t && ((Number.isInteger(t.id) && Number.isInteger(t.collectionId)) || (t.page === true && pageDef(t.id))))
         .slice(0, 50)
-        .map((t) => ({ id: t.id, collectionId: t.collectionId, name: String(t.name || ""), method: String(t.method || "GET"), state: null }));
+        .map((t) =>
+          t.page === true
+            ? { id: t.id, kind: "page", name: String(t.name || pageDef(t.id).name), state: null }
+            : { id: t.id, collectionId: t.collectionId, name: String(t.name || ""), method: String(t.method || "GET"), state: null },
+        );
       return { tabs, active: Number.isInteger(data.active) ? data.active : null };
     } catch {
       return { tabs: [], active: null };
@@ -968,7 +973,10 @@
       key,
       JSON.stringify({
         active,
-        tabs: S.tabs.filter((t) => t.kind !== "page").map((t) => ({ id: t.id, collectionId: t.collectionId, name: t.name, method: t.method })),
+        // Page tabs (environments, settings, feedback) are kept too, so a reload (Ctrl+R) or restart brings them back.
+        tabs: S.tabs.map((t) =>
+          t.kind === "page" ? { id: t.id, page: true, name: t.name } : { id: t.id, collectionId: t.collectionId, name: t.name, method: t.method },
+        ),
       }),
     );
   }
@@ -1006,7 +1014,7 @@
   async function activateTab(id) {
     const tab = S.tabs.find((t) => t.id === id);
     if (!tab) return;
-    if (tab.kind === "page") return PAGE_TABS[id].open();
+    if (tab.kind === "page") return pageDef(id).open();
     if (S.draft && S.draft.id === id) {
       if (S.savedView || S.page !== "request") {
         S.savedView = null;
@@ -1052,8 +1060,8 @@
   }
 
   async function closeTab(id) {
-    if (PAGE_TABS[id]) {
-      const wasActive = S.page === PAGE_TABS[id].page;
+    if (pageDef(id)) {
+      const wasActive = activeTabId() === id;
       removeTabs((t) => t.id === id);
       if (wasActive) {
         S.page = "request";
@@ -1078,7 +1086,7 @@
     const index = removeTabs((t) => t.id !== keepId);
     const onPage = pageTabOf(S.page);
     if (onPage && keepId !== onPage) S.page = "request";
-    if (index >= 0 && !PAGE_TABS[keepId]) closeDraft();
+    if (index >= 0 && !pageDef(keepId)) closeDraft();
     if (keepId && activeTabId() !== keepId) await activateTab(keepId);
     renderAll();
   }
@@ -1134,7 +1142,7 @@
             ]),
           },
           page
-            ? el("span", { class: "req-tab-icon", "aria-hidden": "true" }, PAGE_TABS[t.id] ? PAGE_TABS[t.id].icon : "")
+            ? el("span", { class: "req-tab-icon", "aria-hidden": "true" }, pageDef(t.id) ? pageDef(t.id).icon : "")
             : el("span", { class: `method-tag m-${method}` }, method === "DELETE" ? "DEL" : method === "OPTIONS" ? "OPT" : method),
           el("span", { class: "req-tab-name" }, name),
           el(
@@ -3394,17 +3402,31 @@
   const SETTINGS_TAB = "ws-settings";
   const ALL_WS_TAB = "all-ws";
   const ENV_TAB = "env";
+  const FEEDBACK_TAB = "feedback";
   const PAGE_TABS = {
     [ENV_TAB]: { page: "env", name: "Environments", icon: "◈", open: () => openEnvironmentsPage() },
     [SETTINGS_TAB]: { page: "wsettings", name: "Workspace settings", icon: "⚙", open: () => openWorkspaceSettings() },
     [ALL_WS_TAB]: { page: "allws", name: "All workspaces", icon: "▦", open: () => openAllWorkspaces() },
   };
-  const pageTabOf = (page) => Object.keys(PAGE_TABS).find((id) => PAGE_TABS[id].page === page) || null;
+  // Feedback: the list is a fixed page tab, and every ticket gets a tab of its own ("fb-<n>").
+  PAGE_TABS[FEEDBACK_TAB] = { page: "feedback", name: "Feedback", icon: "\u270e", open: () => openFeedbackList() };
+  const pageDef = (id) => {
+    if (PAGE_TABS[id]) return PAGE_TABS[id];
+    const ticket = fbTicketOf(id);
+    return ticket ? { page: "fbticket", name: `Feedback #${ticket}`, icon: "\u270e", open: () => openFeedbackTicket(ticket) } : null;
+  };
+  const pageTabOf = (page) => {
+    if (page === "fbticket") return S.fb && S.fb.openId ? fbTabId(S.fb.openId) : null;
+    return Object.keys(PAGE_TABS).find((id) => PAGE_TABS[id].page === page) || null;
+  };
 
   function ensurePageTab(id) {
     if (S.tabs.some((t) => t.id === id)) return;
     const at = S.tabs.findIndex((t) => t.id === activeTabId());
-    S.tabs.splice(at >= 0 ? at + 1 : S.tabs.length, 0, { id, kind: "page", name: PAGE_TABS[id].name, state: null });
+    const ticket = S.fb && S.fb.tickets[fbTicketOf(id)];
+    const name = ticket ? fbTabName(ticket) : pageDef(id).name;
+    S.tabs.splice(at >= 0 ? at + 1 : S.tabs.length, 0, { id, kind: "page", name, state: null });
+    saveTabs();
   }
 
   function wsListState() {
@@ -4437,17 +4459,552 @@
     current.focus();
   }
 
+  // ---------- Feedback: tickets from users, answered by admins ----------
+
+  // The list is one page tab; each ticket opens in its own tab (ids "fb-<n>"). Users see their own
+  // tickets, admins see everyone's. Screenshots travel as base64 through the normal API bridge.
+  const FB_KINDS = { feature: "Feature request", suggestion: "Suggestion", enhancement: "Enhancement", bug: "Bug" };
+  const FB_MAX_IMAGES = 5;
+  const FB_MAX_BYTES = 5 * 1024 * 1024;
+  const FB_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+  const fbTabId = (id) => `fb-${id}`;
+  const fbTicketOf = (tabId) => (typeof tabId === "string" && /^fb-\d+$/.test(tabId) ? Number(tabId.slice(3)) : null);
+
+  function fbState() {
+    S.fb = S.fb || {
+      list: null,
+      error: null,
+      query: "",
+      kind: "all",
+      status: null, // chosen on first load: admins start on Open
+      tickets: {}, // id -> ticket detail
+      errors: {}, // id -> load error
+      replies: {}, // id -> { text, items } reply being written
+      openId: null,
+      busy: false,
+      images: {}, // image id -> Promise of a data URL
+    };
+    return S.fb;
+  }
+
+  const fbBadge = (kind) => el("span", { class: `fb-badge fb-${kind}` }, FB_KINDS[kind] || kind);
+
+  async function openFeedbackList() {
+    if (S.page === "request" && !(await leaveDraft())) return;
+    const F = fbState();
+    if (F.status === null) F.status = isAdmin() ? "open" : "all";
+    ensurePageTab(FEEDBACK_TAB);
+    S.page = "feedback";
+    renderAll();
+    await reloadFeedbackList();
+  }
+
+  async function reloadFeedbackList() {
+    const F = fbState();
+    try {
+      const data = await api("GET", "/api/feedback/");
+      F.list = data.results;
+      F.error = null;
+    } catch (err) {
+      F.error = errText(err);
+    }
+    renderFeedbackList();
+  }
+
+  async function openFeedbackTicket(id) {
+    if (S.page === "request" && !(await leaveDraft())) return;
+    const F = fbState();
+    F.openId = id;
+    ensurePageTab(fbTabId(id));
+    S.page = "fbticket";
+    renderAll();
+    await reloadFeedbackTicket(id);
+  }
+
+  async function reloadFeedbackTicket(id) {
+    const F = fbState();
+    try {
+      F.tickets[id] = await api("GET", `/api/feedback/${id}/`);
+      delete F.errors[id];
+      renameTab(fbTabId(id), fbTabName(F.tickets[id]));
+    } catch (err) {
+      F.errors[id] = errText(err);
+    }
+    if (F.openId === id) renderFeedbackTicket();
+    renderTabs();
+  }
+
+  const fbTabName = (t) => `#${t.id} ${t.title}`;
+
+  function renameTab(id, name) {
+    const tab = S.tabs.find((t) => t.id === id);
+    if (tab) tab.name = name;
+  }
+
+  // ----- Images -----
+
+  function readImage(file) {
+    return new Promise((resolve, reject) => {
+      if (!FB_TYPES.includes(file.type)) return reject(new Error("Only PNG, JPEG, GIF and WebP images can be attached."));
+      if (file.size > FB_MAX_BYTES) return reject(new Error(`"${file.name || "Image"}" is over ${FB_MAX_BYTES / (1024 * 1024)} MB.`));
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read the image."));
+      reader.onload = () => {
+        const url = String(reader.result);
+        resolve({ name: file.name || "screenshot.png", data: url.slice(url.indexOf(",") + 1), url, size: file.size });
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Attach buttons, paste and drag-and-drop for one composer. `state.items` holds the images.
+  function attachments(state, textarea) {
+    const strip = el("div", { class: "fb-attach-strip" });
+    const draw = () => {
+      strip.replaceChildren(
+        ...state.items.map((item, i) =>
+          el(
+            "div",
+            { class: "fb-attach", title: item.name },
+            el("img", { src: item.url, alt: item.name }),
+            el(
+              "button",
+              {
+                class: "fb-attach-remove",
+                type: "button",
+                "aria-label": `Remove ${item.name}`,
+                onclick: () => {
+                  state.items.splice(i, 1);
+                  draw();
+                },
+              },
+              icon("close"),
+            ),
+          ),
+        ),
+      );
+    };
+    const add = async (files) => {
+      for (const file of files) {
+        if (state.items.length >= FB_MAX_IMAGES) return toast(`At most ${FB_MAX_IMAGES} images each time.`, "error");
+        try {
+          state.items.push(await readImage(file));
+        } catch (err) {
+          toast(errText(err), "error");
+        }
+      }
+      draw();
+    };
+    const picker = el("input", {
+      type: "file",
+      accept: FB_TYPES.join(","),
+      multiple: true,
+      class: "hidden",
+      onchange: () => {
+        add([...picker.files]);
+        picker.value = "";
+      },
+    });
+    const button = el(
+      "button",
+      { class: "btn-secondary btn-small", type: "button", title: "Attach screenshots. You can also paste or drop them.", onclick: () => picker.click() },
+      "Attach image",
+    );
+    textarea.addEventListener("paste", (e) => {
+      const files = [...(e.clipboardData ? e.clipboardData.files : [])].filter((f) => f.type.startsWith("image/"));
+      if (!files.length) return;
+      e.preventDefault();
+      add(files);
+    });
+    textarea.addEventListener("dragover", (e) => {
+      if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
+    });
+    textarea.addEventListener("drop", (e) => {
+      const files = [...(e.dataTransfer ? e.dataTransfer.files : [])].filter((f) => f.type.startsWith("image/"));
+      if (!files.length) return;
+      e.preventDefault();
+      add(files);
+    });
+    draw();
+    return { strip, button, picker };
+  }
+
+  const imagePayload = (items) => items.map((i) => ({ name: i.name, data: i.data }));
+
+  function loadFeedbackImage(id) {
+    const F = fbState();
+    if (!F.images[id]) {
+      F.images[id] = api("GET", `/api/feedback/images/${id}/`)
+        .then((r) => `data:${r.content_type};base64,${r.data}`)
+        .catch((err) => {
+          delete F.images[id];
+          throw err;
+        });
+    }
+    return F.images[id];
+  }
+
+  function feedbackThumb(image) {
+    const img = el("img", { alt: image.name });
+    const box = el("button", { class: "fb-thumb loading", type: "button", title: image.name, disabled: true }, img);
+    loadFeedbackImage(image.id).then(
+      (url) => {
+        img.src = url;
+        box.classList.remove("loading");
+        box.disabled = false;
+        box.onclick = () => showDialog(image.name, el("div", { class: "fb-lightbox" }, el("img", { src: url, alt: image.name })));
+      },
+      () => {
+        box.classList.remove("loading");
+        box.classList.add("failed");
+        box.title = "Could not load the image.";
+      },
+    );
+    return box;
+  }
+
+  // ----- New feedback -----
+
+  function openNewFeedback() {
+    let kind = "bug";
+    const state = { items: [] };
+    const title = el("input", { class: "kv-input", maxlength: 120, placeholder: "A short summary", spellcheck: true });
+    const body = el("textarea", {
+      class: "kv-input fb-text",
+      rows: 7,
+      maxlength: 5000,
+      placeholder: "What happened, or what would you like? Steps help for bugs. Paste screenshots here.",
+    });
+    const files = attachments(state, body);
+    const error = el("div", { class: "error-text" });
+    const kinds = el("div", { class: "fb-kinds", role: "radiogroup", "aria-label": "Type" });
+    const drawKinds = () =>
+      kinds.replaceChildren(
+        ...Object.entries(FB_KINDS).map(([key, label]) =>
+          el(
+            "button",
+            {
+              class: `fb-badge fb-${key} choice` + (kind === key ? " selected" : ""),
+              type: "button",
+              role: "radio",
+              "aria-checked": String(kind === key),
+              onclick: () => {
+                kind = key;
+                drawKinds();
+              },
+            },
+            label,
+          ),
+        ),
+      );
+    drawKinds();
+    const submit = el("button", { class: "btn-primary", type: "submit" }, "Send feedback");
+    let dlg;
+    const form = el(
+      "form",
+      {
+        class: "dialog-body",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          error.textContent = "";
+          if (!title.value.trim() || !body.value.trim()) {
+            error.textContent = "Add a summary and a few words of description.";
+            return;
+          }
+          submit.disabled = true;
+          try {
+            const ticket = await api("POST", "/api/feedback/", {
+              kind,
+              title: title.value.trim(),
+              body: body.value.trim(),
+              images: imagePayload(state.items),
+            });
+            dlg.close();
+            toast("Thanks, your feedback was sent.", "ok");
+            fbState().tickets[ticket.id] = ticket;
+            await openFeedbackList();
+            await openFeedbackTicket(ticket.id);
+          } catch (err) {
+            error.textContent = errText(err);
+            submit.disabled = false;
+          }
+        },
+      },
+      el("div", { class: "field" }, el("span", { class: "field-label" }, "Type"), kinds),
+      labelled("Summary", title),
+      labelled("Details", body),
+      el("div", { class: "row-actions" }, files.button, files.picker, el("span", { class: "muted field-help" }, `Up to ${FB_MAX_IMAGES} images, 5 MB each.`)),
+      files.strip,
+      error,
+      el("div", { class: "dialog-actions" }, el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Cancel"), submit),
+    );
+    dlg = showDialog("Send feedback", form, null, { sticky: true });
+    title.focus();
+  }
+
+  // ----- List page -----
+
+  function renderFeedbackList() {
+    const page = $("fb-page");
+    if (S.page !== "feedback") {
+      page.replaceChildren();
+      return;
+    }
+    const F = fbState();
+    const admin = isAdmin();
+    const head = el(
+      "div",
+      { class: "env-page-head" },
+      el("h2", {}, admin ? "Feedback from everyone" : "My feedback"),
+      el(
+        "div",
+        { class: "row-actions" },
+        el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(reloadFeedbackList) }, "Refresh"),
+        el("button", { class: "btn-primary btn-small", type: "button", onclick: openNewFeedback }, "+ New feedback"),
+        el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: () => run(() => closeTab(FEEDBACK_TAB)) }, "Close"),
+      ),
+    );
+
+    let body;
+    if (F.error) {
+      body = el("p", { class: "error-text" }, F.error);
+    } else if (F.list === null) {
+      body = el("p", { class: "muted" }, "Loading…");
+    } else if (!F.list.length) {
+      body = el(
+        "div",
+        { class: "fb-empty" },
+        el("p", {}, admin ? "Nobody has sent feedback yet." : "Nothing here yet. Found a bug, or have an idea?"),
+        el("button", { class: "btn-primary", type: "button", onclick: openNewFeedback }, "Send feedback"),
+      );
+    } else {
+      const q = F.query.trim().toLowerCase();
+      const rows = F.list.filter(
+        (t) =>
+          (F.kind === "all" || t.kind === F.kind) &&
+          (F.status === "all" || t.status === F.status) &&
+          (!q || `${t.title} ${t.author.display_name} ${t.author.username} #${t.id}`.toLowerCase().includes(q)),
+      );
+      const search = el("input", {
+        class: "kv-input admin-search",
+        type: "search",
+        placeholder: admin ? "Search title or person" : "Search title",
+        value: F.query,
+        spellcheck: false,
+        oninput: (e) => {
+          F.query = e.target.value;
+          const pos = e.target.selectionStart;
+          renderFeedbackList();
+          const again = $("fb-page").querySelector(".admin-search");
+          again.focus();
+          again.setSelectionRange(pos, pos);
+        },
+      });
+      const select = (label, key, options) =>
+        el(
+          "select",
+          {
+            class: "select",
+            "aria-label": label,
+            onchange: (e) => {
+              F[key] = e.target.value;
+              renderFeedbackList();
+            },
+          },
+          ...options.map(([v, l]) => el("option", { value: v, selected: F[key] === v }, l)),
+        );
+      const toolbar = el(
+        "div",
+        { class: "admin-toolbar" },
+        search,
+        select("Type", "kind", [["all", "All types"], ...Object.entries(FB_KINDS)]),
+        select("Status", "status", [["all", "Open and closed"], ["open", "Open"], ["closed", "Closed"]]),
+      );
+      const state = (t) => {
+        if (t.status === "closed") return el("span", { class: "status-pill off" }, "Closed");
+        const waiting = admin ? t.last_by_admin === false : t.last_by_admin !== true;
+        return el("span", { class: "status-pill " + (waiting ? "fb-wait" : "on") }, admin ? (waiting ? "Needs reply" : "Replied") : waiting ? "Awaiting reply" : "Replied");
+      };
+      const row = (t) =>
+        el(
+          "button",
+          { class: "fb-row" + (admin ? " admin" : ""), type: "button", onclick: () => run(() => openFeedbackTicket(t.id)) },
+          fbBadge(t.kind),
+          el("span", { class: "fb-row-title", title: t.title }, t.title),
+          admin ? el("span", { class: "muted", title: t.author.username }, t.author.display_name) : null,
+          state(t),
+          el("span", { class: "muted fb-row-when" }, whenText(t.updated_at)),
+        );
+      body = el(
+        "div",
+        { class: "admin-body" },
+        toolbar,
+        rows.length ? el("div", { class: "admin-table" }, ...rows.map(row)) : el("p", { class: "muted admin-empty" }, "Nothing matches."),
+      );
+    }
+    page.replaceChildren(head, body);
+  }
+
+  // ----- Ticket page -----
+
+  function renderFeedbackTicket() {
+    const page = $("fbticket-page");
+    if (S.page !== "fbticket") {
+      page.replaceChildren();
+      return;
+    }
+    const F = fbState();
+    const id = F.openId;
+    const ticket = F.tickets[id];
+    const closeButton = el(
+      "button",
+      { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: () => run(() => closeTab(fbTabId(id))) },
+      "Close tab",
+    );
+    if (!ticket) {
+      const failed = F.errors[id];
+      page.replaceChildren(
+        el("div", { class: "env-page-head" }, el("h2", {}, `Feedback #${id}`), el("div", { class: "row-actions" }, closeButton)),
+        failed ? el("p", { class: "error-text" }, failed) : el("p", { class: "muted" }, "Loading…"),
+      );
+      return;
+    }
+    const admin = isAdmin();
+    const patch = async (changes) => {
+      F.tickets[id] = await api("PATCH", `/api/feedback/${id}/`, changes);
+      F.list = null;
+      renderFeedbackTicket();
+    };
+
+    const statusButton = admin
+      ? el(
+          "button",
+          { class: "btn-secondary btn-small", type: "button", onclick: () => run(() => patch({ status: ticket.status === "open" ? "closed" : "open" })) },
+          ticket.status === "open" ? "Close ticket" : "Reopen",
+        )
+      : null;
+    const kindControl = admin
+      ? el(
+          "select",
+          { class: "select", "aria-label": "Type", onchange: (e) => run(() => patch({ kind: e.target.value })) },
+          ...Object.entries(FB_KINDS).map(([v, l]) => el("option", { value: v, selected: ticket.kind === v }, l)),
+        )
+      : fbBadge(ticket.kind);
+
+    const head = el(
+      "div",
+      { class: "env-page-head" },
+      el("h2", { class: "fb-title", title: ticket.title }, ticket.title),
+      el(
+        "div",
+        { class: "row-actions" },
+        el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(() => reloadFeedbackTicket(id)) }, "Refresh"),
+        statusButton,
+        closeButton,
+      ),
+    );
+    const meta = el(
+      "div",
+      { class: "fb-meta" },
+      el("span", { class: "muted" }, `#${ticket.id}`),
+      kindControl,
+      el("span", { class: "status-pill " + (ticket.status === "open" ? "on" : "off") }, ticket.status === "open" ? "Open" : "Closed"),
+      el("span", { class: "muted" }, `${ticket.author.display_name} · ${new Date(ticket.created_at).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })}`),
+    );
+
+    const message = (m) =>
+      el(
+        "div",
+        { class: "fb-msg" + (m.by_admin ? " staff" : "") },
+        adminAvatar(m.author),
+        el(
+          "div",
+          { class: "fb-msg-main" },
+          el(
+            "div",
+            { class: "fb-msg-head" },
+            el("strong", {}, m.author.display_name),
+            m.by_admin ? el("span", { class: "fb-staff" }, "Admin") : null,
+            el("span", { class: "muted", title: new Date(m.created_at).toLocaleString("en-IN") }, whenText(m.created_at)),
+          ),
+          m.body ? el("div", { class: "fb-msg-body" }, m.body) : null,
+          m.images.length ? el("div", { class: "fb-thumbs" }, ...m.images.map(feedbackThumb)) : null,
+        ),
+      );
+
+    const draft = (F.replies[id] = F.replies[id] || { text: "", items: [] });
+    const text = el("textarea", {
+      class: "kv-input fb-text",
+      rows: 4,
+      maxlength: 5000,
+      placeholder: ticket.status === "closed" && !admin ? "Replying reopens this ticket." : "Write a reply. Paste screenshots here.",
+      value: draft.text,
+      oninput: (e) => {
+        draft.text = e.target.value;
+      },
+      onkeydown: (e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          send.click();
+        }
+      },
+    });
+    const files = attachments(draft, text);
+    const error = el("div", { class: "error-text" });
+    const send = el(
+      "button",
+      {
+        class: "btn-primary btn-small",
+        type: "button",
+        title: "Ctrl+Enter",
+        onclick: async () => {
+          error.textContent = "";
+          if (!draft.text.trim() && !draft.items.length) return;
+          send.disabled = true;
+          try {
+            F.tickets[id] = await api("POST", `/api/feedback/${id}/messages/`, { body: draft.text.trim(), images: imagePayload(draft.items) });
+            delete F.replies[id];
+            F.list = null;
+            renderFeedbackTicket();
+            const thread = $("fbticket-page").querySelector(".fb-thread");
+            if (thread) thread.scrollTop = thread.scrollHeight;
+          } catch (err) {
+            error.textContent = errText(err);
+            send.disabled = false;
+          }
+        },
+      },
+      "Send reply",
+    );
+    const composer = el(
+      "div",
+      { class: "fb-composer" },
+      ticket.status === "closed" ? el("p", { class: "muted field-help" }, "This ticket is closed.") : null,
+      text,
+      files.strip,
+      error,
+      el("div", { class: "row-actions" }, files.button, files.picker, el("span", { class: "grow-text" }), send),
+    );
+
+    page.replaceChildren(head, meta, el("div", { class: "fb-thread" }, ...ticket.messages.map(message)), composer);
+  }
+
   function renderAll() {
     saveLastPlace();
     $("env-page").classList.toggle("hidden", S.page !== "env");
     $("admin-page").classList.toggle("hidden", S.page !== "admin");
     $("wsettings-page").classList.toggle("hidden", S.page !== "wsettings");
     $("allws-page").classList.toggle("hidden", S.page !== "allws");
+    $("fb-page").classList.toggle("hidden", S.page !== "feedback");
+    $("fbticket-page").classList.toggle("hidden", S.page !== "fbticket");
     $("request-view").classList.toggle("hidden", S.page !== "request");
     renderEnvPage();
     renderAdminPage();
     renderWorkspaceSettings();
     renderAllWorkspaces();
+    renderFeedbackList();
+    renderFeedbackTicket();
     renderSidebar();
     renderTabs();
     renderHeader();
@@ -6434,28 +6991,23 @@
     return ["light", "dark", "system"].includes(value) ? value : "system";
   }
 
-  // Colour palettes, one chosen for light mode and one for dark mode. Colours live in styles.css;
+  // Colour palettes, one chosen for light mode and one for dark mode (Warm paper first = default). Colours live in styles.css;
   // these swatches only preview them: [background, sidebar, text, accent].
   const PALETTES = {
     light: [
-      { id: "default", name: "Default", sw: ["#ffffff", "#f7f6f3", "#37352f", "#2383e2"] },
       { id: "paper", name: "Warm paper", sw: ["#fbf8f1", "#f3eee2", "#3b3426", "#b0601a"] },
-      { id: "slate", name: "Cool slate", sw: ["#ffffff", "#f3f5f8", "#1e293b", "#4f46e5"] },
-      { id: "solar", name: "Solarised", sw: ["#fdf6e3", "#eee8d5", "#3d525a", "#1f76b4"] },
-      { id: "rose", name: "Rose", sw: ["#fffafa", "#fbf0f1", "#3d2b2e", "#be3866"] },
+      { id: "default", name: "Default", sw: ["#ffffff", "#f7f6f3", "#37352f", "#2383e2"] },
     ],
     dark: [
-      { id: "default", name: "Default", sw: ["#191919", "#202020", "#e3e3e1", "#2e8ae6"] },
-      { id: "midnight", name: "Midnight blue", sw: ["#0f172a", "#111b31", "#e2e8f0", "#3b82f6"] },
+      { id: "paper", name: "Warm paper", sw: ["#1f1b16", "#26211b", "#e9e1d2", "#e0904a"] },
       { id: "black", name: "Pure black", sw: ["#000000", "#0a0a0a", "#e6e6e6", "#2e8ae6"] },
-      { id: "nord", name: "Arctic night", sw: ["#2e3440", "#2a2f3a", "#e5e9f0", "#88c0d0"] },
-      { id: "dusk", name: "Dusk violet", sw: ["#1e1b2e", "#221f34", "#e8e4f5", "#a78bfa"] },
     ],
   };
 
   function paletteFor(mode) {
     const id = localStorage.getItem(`fl.palette.${mode}`);
-    return PALETTES[mode].some((p) => p.id === id) ? id : "default";
+    // The first palette of each mode (Warm paper) is the default; removed palettes fall back to it.
+    return PALETTES[mode].some((p) => p.id === id) ? id : PALETTES[mode][0].id;
   }
 
   const paint = (node, styles) => {
@@ -6731,6 +7283,9 @@
   }
 
   function renderTitlebar() {
+    const bulb = $("feedback-btn");
+    bulb.classList.toggle("hidden", !S.me);
+    bulb.classList.toggle("active", S.page === "feedback" || S.page === "fbticket");
     const button = $("avatar-btn");
     if (!S.me) {
       button.classList.add("hidden");
@@ -6800,6 +7355,8 @@
     $("app-menu-btn").append(icon("menu"));
     $("app-menu-btn").onclick = openAppMenu;
     $("theme-btn").onclick = toggleTheme;
+    $("feedback-btn").append(icon("bulb"));
+    $("feedback-btn").onclick = () => run(openFeedbackList);
     applyTheme();
     darkQuery.addEventListener("change", applyTheme);
     $("win-min").append(icon("minimize"));
@@ -7030,6 +7587,9 @@
 
   async function enterApp(me) {
     S.me = me;
+    // Feedback belongs to the account: never carry one person's tickets over to the next.
+    S.fb = null;
+    if (S.page === "feedback" || S.page === "fbticket") S.page = "request";
     setWindowTitle(me);
     showApp();
     if (me.must_change_password && !(await forcePasswordChange())) return;
@@ -7069,6 +7629,10 @@
         workspace: S.workspace ? S.workspace.id : null,
         collection: S.collection ? S.collection.id : null,
         request: S.draft ? S.draft.id : null,
+        // The page tab in front (environments, settings, feedback...), if any.
+        reqTab: S.reqTab,
+        resTab: S.resTab,
+        page: S.tabs.some((t) => t.id === pageTabOf(S.page)) ? pageTabOf(S.page) : null,
         environment: S.environment ? S.environment.id : null,
       }),
     );
@@ -7087,8 +7651,19 @@
     if (request) {
       if (request.folder) revealFolder(request.folder);
       openRequest(request);
+      // Stay on the same Params/Headers/Body/Auth tab (and Body/Headers of the response) after a reload.
+      if (REQUEST_TABS.includes(last.reqTab)) S.reqTab = last.reqTab;
+      if (RESPONSE_TABS.includes(last.resTab)) S.resTab = last.resTab;
     }
     renderAll();
+    // Back to the page tab that was in front (a reload or restart): the tabs are already there.
+    if (last.page && S.tabs.some((t) => t.id === last.page) && pageDef(last.page)) {
+      try {
+        await pageDef(last.page).open();
+      } catch (err) {
+        toast(errText(err), "error");
+      }
+    }
   }
 
   init();
