@@ -1725,3 +1725,28 @@ body.resizing-y, body.resizing-y * { cursor: ns-resize !important; }
 .app.sidebar-hidden > .sidebar, .app.sidebar-hidden > .sidebar-resize { display: none; }
 .status-icon { display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; }
 .status-icon svg { width: 14px; height: 14px; }
+
+/* Import users from CSV */
+.dialog.dialog-wide { width: min(760px, 94vw); }
+.import-text { width: 100%; min-height: 110px; resize: vertical; font-size: 12px; }
+.import-table { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; max-height: 300px; overflow: auto; font-size: 12.5px; }
+.import-row { display: grid; grid-template-columns: 40px 1fr 1.2fr 1.6fr 70px; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--border); align-items: center; }
+.import-row.pw { grid-template-columns: 1fr 1.4fr 1.4fr; }
+.import-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-head { border-top: 0; color: var(--text-muted); font-weight: 500; position: sticky; top: 0; background: var(--bg); }
+.import-row.bad { background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.import-row .import-problem { grid-column: 2 / -1; white-space: normal; color: var(--danger); }
+
+/* Send turns into Cancel while a request runs. */
+#send.is-cancel { background: var(--bg-hover); color: var(--text); border-color: var(--border); }
+
+/* Line numbers of very long texts: one block instead of a div per line. */
+.code-gutter .gutter-block { white-space: pre; }
+/* A response too large to show whole. */
+.big-response { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.big-response-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-subtle); font-size: 12.5px; color: var(--text-muted); }
+/* Editors with a lot of text: changes elsewhere on the page must not lay out their text again
+   (a 2 MB response made each redraw take over a second). The area's size never comes from its
+   text (fixed height, or flex in the panel), popups live on <body>, and it clips anyway, so
+   strict containment changes nothing visible. */
+.code-area { contain: strict; }

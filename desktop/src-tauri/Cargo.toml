@@ -1,6 +1,6 @@
 [package]
 name = "fiberline-desktop"
-version = "0.1.4"
+version = "0.1.5"
 description = "Fiberline: internal API client"
 authors = ["Fiberline"]
 edition = "2021"
@@ -17,6 +17,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 keyring = { version = "3", features = ["windows-native"] }
+tokio = { version = "1", features = ["sync", "macros"] }
 
 [profile.release]
 codegen-units = 1

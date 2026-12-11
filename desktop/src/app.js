@@ -154,7 +154,8 @@
 
   // ---------- Dialogs ----------
 
-  function showDialog(title, content, onClose) {
+  // `sticky`: a click beside the dialog does not close it (for dialogs where closing has a cost).
+  function showDialog(title, content, onClose, { sticky = false } = {}) {
     const backdrop = el("div", { class: "backdrop" });
     // Esc closes the top dialog only. A popover open above it takes Esc first.
     const onKey = (e) => {
@@ -171,7 +172,7 @@
     };
     document.addEventListener("keydown", onKey);
     backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) close();
+      if (e.target === backdrop && !sticky) close();
     });
     backdrop.append(
       el(
@@ -187,7 +188,7 @@
       ),
     );
     $("dialog-root").append(backdrop);
-    return { close };
+    return { close, node: backdrop.firstElementChild };
   }
 
   function askText(label, initial = "", actionLabel = "Create") {
@@ -2998,10 +2999,25 @@
     });
     const root = el("div", { class: "code-editor" }, findBar, area, status);
 
+    // One div per line number, so a line can carry a lint mark or a wrapped height. Very long
+    // texts (plain mode) get one text block instead: millions of nodes would stall the window.
+    let gutterLines = 0;
     function drawGutter() {
-      const lines = textarea.value.split("\n").length;
-      if (gutter.childElementCount === lines) return;
-      gutter.replaceChildren(...Array.from({ length: lines }, (_, i) => el("div", {}, String(i + 1))));
+      const text = textarea.value;
+      let lines = 1;
+      for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lines += 1;
+      if (gutterLines === lines) return;
+      gutterLines = lines;
+      if (text.length > RICH_LIMIT) {
+        const numbers = new Array(lines);
+        for (let i = 0; i < lines; i++) numbers[i] = i + 1;
+        gutter.replaceChildren(el("div", { class: "gutter-block" }, numbers.join("\n")));
+        return;
+      }
+      const nodes = new Array(lines);
+      for (let i = 0; i < lines; i++) nodes[i] = el("div", {}, String(i + 1));
+      gutter.replaceChildren();
+      for (let i = 0; i < nodes.length; i += 10000) gutter.append(...nodes.slice(i, i + 10000));
     }
 
     // The layer behind the textarea draws the text again, one div per line: JSON colours,
@@ -3050,7 +3066,9 @@
         });
       });
       lines.push(line);
-      layer.replaceChildren(...lines);
+      layer.replaceChildren();
+      // Appended in chunks: spreading a very long list into one call overflows the stack.
+      for (let i = 0; i < lines.length; i += 10000) layer.append(...lines.slice(i, i + 10000));
       syncGutterHeights();
       syncScroll();
     }
@@ -3753,6 +3771,7 @@
       el(
         "div",
         { class: "row-actions" },
+        el("button", { class: "btn-secondary btn-small", type: "button", title: "Add many users from a CSV file", onclick: () => run(openImportUsers) }, "Import CSV…"),
         el("button", { class: "btn-primary btn-small", type: "button", onclick: () => run(openAddUser) }, "+ Add user"),
         el("button", { class: "btn-secondary btn-small", type: "button", onclick: closeAdminPage }, "Back to requests"),
       ),
@@ -3929,7 +3948,7 @@
       el(
         "div",
         { class: "dialog-body" },
-        el("p", {}, `Temporary password for ${username}. It is shown only now. Share it privately; they should change it from the account menu after signing in.`),
+        el("p", {}, `Temporary password for ${username}. It is shown only now. Share it privately; they must choose their own password the first time they sign in.`),
         el("div", { class: "row-actions" }, value, copy),
         el(
           "div",
@@ -3940,6 +3959,218 @@
     );
     value.focus();
     value.select();
+  }
+
+  // ----- Add many users from a CSV -----
+
+  const IMPORT_SAMPLE = "email,name,role\nmeera.k@company.com,Meera K,editor\nsam.roy@company.com,,viewer";
+
+  function openImportUsers() {
+    const text = el("textarea", { class: "kv-input mono import-text", rows: 7, spellcheck: false, placeholder: IMPORT_SAMPLE });
+    const file = el("input", { type: "file", accept: ".csv,text/csv,text/plain", class: "hidden" });
+    const choose = el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => file.click() }, "Choose file…");
+    const fileName = el("span", { class: "muted" });
+    const preview = el("div", { class: "import-preview" });
+    const error = el("p", { class: "error-text hidden" });
+    const check = el("button", { class: "btn-secondary", type: "button" }, "Check");
+    const submit = el("button", { class: "btn-primary", type: "submit", disabled: true }, "Add users");
+    let checked = null; // the text the last good check was for
+    let dlg;
+
+    const fail = (msg) => {
+      error.textContent = msg;
+      error.classList.toggle("hidden", !msg);
+    };
+    const reset = () => {
+      checked = null;
+      submit.disabled = true;
+      submit.textContent = "Add users";
+      preview.replaceChildren();
+      fail("");
+    };
+    text.addEventListener("input", reset);
+    file.addEventListener("change", () => {
+      const f = file.files && file.files[0];
+      if (!f) return;
+      if (f.size > 256 * 1024) return fail("The file is larger than 256 KB. Split it into smaller files.");
+      f.text()
+        .then((t) => {
+          text.value = t;
+          fileName.textContent = f.name;
+          reset();
+          return runCheck();
+        })
+        .catch((err) => fail(errText(err)));
+      file.value = "";
+    });
+
+    const drawPreview = (rows, errors) => {
+      const byLine = new Map(errors.map((e) => [e.line, e.messages]));
+      preview.replaceChildren(
+        el(
+          "p",
+          { class: errors.length ? "error-text" : "muted" },
+          errors.length
+            ? `${errors.length} of ${rows.length} row${rows.length === 1 ? " has" : "s have"} problems. Fix them and check again; nobody is added until every row is right.`
+            : `${rows.length} user${rows.length === 1 ? "" : "s"} ready to add. Each gets a generated password and must choose their own at first sign-in.`,
+        ),
+        el(
+          "div",
+          { class: "import-table" },
+          el("div", { class: "import-row import-head" }, el("span", {}, "Line"), el("span", {}, "Username"), el("span", {}, "Name"), el("span", {}, "Email"), el("span", {}, "Role")),
+          ...rows.map((r) => {
+            const problems = byLine.get(r.line);
+            return el(
+              "div",
+              { class: "import-row" + (problems ? " bad" : "") },
+              el("span", { class: "muted" }, String(r.line)),
+              el("span", { class: "mono" }, r.username),
+              el("span", {}, r.display_name),
+              el("span", {}, r.email),
+              el("span", {}, ROLE_NAMES[r.role] || r.role),
+              problems ? el("span", { class: "import-problem" }, problems.join(" · ")) : null,
+            );
+          }),
+        ),
+      );
+    };
+
+    const runCheck = async () => {
+      const csv = text.value;
+      if (!csv.trim()) return fail("Choose a CSV file or paste its text.");
+      fail("");
+      check.disabled = true;
+      try {
+        const res = await api("POST", "/api/admin/users/import/", { csv, dry_run: true });
+        drawPreview(res.rows, res.errors);
+        if (!res.errors.length) {
+          checked = csv;
+          submit.disabled = false;
+          submit.textContent = `Add ${res.rows.length} user${res.rows.length === 1 ? "" : "s"}`;
+        }
+      } catch (err) {
+        preview.replaceChildren();
+        fail(errText(err));
+      } finally {
+        check.disabled = false;
+      }
+    };
+    check.addEventListener("click", () => run(runCheck));
+
+    const form = el(
+      "form",
+      {
+        class: "dialog-body",
+        onsubmit: (e) => {
+          e.preventDefault();
+          if (checked === null || checked !== text.value) return run(runCheck);
+          submit.disabled = true;
+          fail("");
+          api("POST", "/api/admin/users/import/", { csv: checked })
+            .then((res) => {
+              dlg.close();
+              run(reloadAdmin);
+              showImportedPasswords(res.created || [], res.failed || []);
+            })
+            .catch((err) => {
+              fail(errText(err));
+              submit.disabled = false;
+            });
+        },
+      },
+      el(
+        "p",
+        { class: "muted" },
+        "First row names the columns: email (required), name, username, role. A blank name or username comes from the email; a blank role is Viewer. Roles: admin, editor, viewer.",
+      ),
+      el("div", { class: "row-actions" }, choose, fileName, file),
+      text,
+      preview,
+      error,
+      el(
+        "div",
+        { class: "dialog-actions" },
+        el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Cancel"),
+        check,
+        submit,
+      ),
+    );
+    dlg = showDialog("Import users from CSV", form);
+    dlg.node && dlg.node.classList.add("dialog-wide");
+    text.focus();
+  }
+
+  const csvCell = (v) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+
+  // The passwords are shown once: copy them or save them to a file, then hand them out privately.
+  function showImportedPasswords(created, failed) {
+    const lines = ["username,name,email,role,temporary_password", ...created.map((u) => [u.username, u.display_name, u.email, u.role, u.temporary_password].map(csvCell).join(","))];
+    const csvText = lines.join("\r\n") + "\r\n";
+    let saved = false;
+    const save = el("button", { class: "btn-secondary", type: "button" }, "Save as CSV…");
+    save.addEventListener("click", () =>
+      run(async () => {
+        const stamp = new Date().toISOString().slice(0, 10);
+        if (await invoke("save_text_file", { name: `fiberline-new-users-${stamp}.csv`, contents: csvText })) {
+          saved = true;
+          toast("Saved. Delete the file once the passwords are handed out.", "ok");
+        }
+      }),
+    );
+    const copy = el("button", { class: "btn-secondary", type: "button" }, "Copy all");
+    copy.addEventListener("click", () =>
+      run(async () => {
+        await navigator.clipboard.writeText(created.map((u) => `${u.username}\t${u.temporary_password}`).join("\n"));
+        saved = true;
+        toast("Copied to clipboard", "ok", 1600);
+      }),
+    );
+    const body = el(
+      "div",
+      { class: "dialog-body" },
+      created.length
+        ? el("p", {}, `${created.length} user${created.length === 1 ? "" : "s"} added. These passwords are shown only now. Share each one privately; everyone must choose their own password the first time they sign in.`)
+        : el("p", { class: "error-text" }, "Nobody was added."),
+      failed.length
+        ? el(
+            "div",
+            { class: "error-text" },
+            el("p", {}, `${failed.length} not added:`),
+            ...failed.map((f) => el("p", {}, `Line ${f.line}, ${f.username}: ${f.message}`)),
+          )
+        : null,
+      created.length
+        ? el(
+            "div",
+            { class: "import-table" },
+            el("div", { class: "import-row pw import-head" }, el("span", {}, "Username"), el("span", {}, "Name"), el("span", {}, "Temporary password")),
+            ...created.map((u) =>
+              el("div", { class: "import-row pw" }, el("span", { class: "mono" }, u.username), el("span", {}, u.display_name), el("span", { class: "mono temp-password" }, u.temporary_password)),
+            ),
+          )
+        : null,
+      el(
+        "div",
+        { class: "dialog-actions" },
+        created.length ? copy : null,
+        created.length ? save : null,
+        el(
+          "button",
+          {
+            class: "btn-primary",
+            type: "button",
+            onclick: () =>
+              run(async () => {
+                if (created.length && !saved && !(await confirmAction("Close without copying or saving the passwords? They cannot be shown again; you would need to reset each one.", "Close"))) return;
+                dlg.close();
+              }),
+          },
+          "Done",
+        ),
+      ),
+    );
+    const dlg = showDialog("Users added", body, null, { sticky: true });
+    dlg.node && dlg.node.classList.add("dialog-wide");
   }
 
   function openAddUser() {
@@ -4133,7 +4364,30 @@
   }
 
   // Any user: change their own password. Needs the current one.
-  function openChangePassword() {
+  // A new user, or one whose password an admin reset, must choose their own before anything else.
+  // Closing the dialog signs out. Returns true once the password is changed.
+  function forcePasswordChange() {
+    return new Promise((resolve) => {
+      let done = false;
+      openChangePassword({
+        forced: true,
+        onDone: () => {
+          done = true;
+          resolve(true);
+        },
+        onClose: () => {
+          if (done) return;
+          resolve(false);
+          run(async () => {
+            await invoke("logout");
+            showLogin();
+          });
+        },
+      });
+    });
+  }
+
+  function openChangePassword({ forced = false, onDone = null, onClose = null } = {}) {
     const current = el("input", { class: "kv-input", type: "password", autocomplete: "current-password" });
     const next = el("input", { class: "kv-input", type: "password", autocomplete: "new-password" });
     const again = el("input", { class: "kv-input", type: "password", autocomplete: "new-password" });
@@ -4157,13 +4411,17 @@
           error.classList.add("hidden");
           api("POST", "/api/me/password/", { current_password: current.value, new_password: next.value })
             .then(() => {
+              if (onDone) onDone();
               dlg.close();
-              toast("Password changed. Use it the next time you sign in.");
+              toast(forced ? "Password changed. Welcome to Fiberline." : "Password changed. Use it the next time you sign in.", "ok");
             })
             .catch((err) => fail(errText(err)));
         },
       },
-      labelled("Current password", current),
+      forced
+        ? el("p", {}, "Your account has a temporary password from an admin. Choose your own password to go on.")
+        : null,
+      labelled(forced ? "Temporary password" : "Current password", current),
       labelled("New password", next),
       el("span", { class: "muted field-help" }, "At least 12 characters."),
       labelled("Repeat new password", again),
@@ -4171,11 +4429,11 @@
       el(
         "div",
         { class: "dialog-actions" },
-        el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Cancel"),
+        el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, forced ? "Sign out" : "Cancel"),
         submit,
       ),
     );
-    dlg = showDialog("Change password", form);
+    dlg = showDialog(forced ? "Choose your password" : "Change password", form, onClose, { sticky: forced });
     current.focus();
   }
 
@@ -4580,8 +4838,11 @@
     $("new-btn").disabled = !S.workspace;
     $("vars-btn").disabled = !S.workspace;
 
-    $("send").disabled = S.sending || !d || !!S.savedView;
-    $("send").textContent = S.sending ? "Sending…" : "Send";
+    // While a request runs, Send becomes Cancel (slow APIs can take minutes).
+    $("send").disabled = !S.sending && (!d || !!S.savedView);
+    $("send").textContent = S.sending ? "Cancel" : "Send";
+    $("send").classList.toggle("is-cancel", S.sending);
+    $("send").title = S.sending ? "Stop waiting for this response" : "Send (Ctrl+Enter)";
 
     const banner = $("saved-banner");
     if (S.savedView) {
@@ -5199,6 +5460,19 @@
     const body = $("response-body");
     const r = S.savedView ? S.savedView.response : S.response;
 
+    if (S.sending && !S.savedView && S.draft && S.draft === S.sendingDraft) {
+      const secs = Math.floor((Date.now() - S.sendStarted) / 1000);
+      meta.replaceChildren(el("span", { class: "muted" }, `${secs} s`));
+      body.replaceChildren(
+        el(
+          "p",
+          { class: "placeholder" },
+          secs < 5 ? "Waiting for the response…" : `Waiting for the response… ${secs} s. Slow APIs are given as long as they keep sending data; press Cancel to stop.`,
+        ),
+      );
+      return;
+    }
+
     if (!r) {
       meta.replaceChildren();
       body.replaceChildren(el("p", { class: "placeholder" }, "Send a request to see the response."));
@@ -5206,7 +5480,7 @@
     }
     if (r.error) {
       const f = r.failure || {};
-      meta.replaceChildren(el("span", { class: "status s-err" }, f.kind ? `${f.kind} error` : "Error"));
+      meta.replaceChildren(el("span", { class: "status s-err" }, f.kind === "Cancelled" ? "Cancelled" : f.kind ? `${f.kind} error` : "Error"));
       body.classList.remove("code-host");
       body.replaceChildren(
         el(
@@ -5244,7 +5518,7 @@
     const copyBtn = el("button", { class: "icon-btn copy-btn", type: "button", title: copyLabel, "aria-label": copyLabel }, icon("copy"));
     copyBtn.addEventListener("click", () =>
       run(async () => {
-        const text = S.resTab === "Headers" ? r.headers.map((h) => `${h.key}: ${h.value}`).join("\n") : responseText(r);
+        const text = S.resTab === "Headers" ? r.headers.map((h) => `${h.key}: ${h.value}`).join("\n") : r.body.length > RESPONSE_VIEW_LIMIT ? r.body : responseText(r);
         await copyText(text);
         copyBtn.replaceChildren(icon("check"));
         setTimeout(() => copyBtn.replaceChildren(icon("copy")), 1200);
@@ -5253,8 +5527,19 @@
     );
     meta.append(copyBtn);
     if (canSave) {
+      const tooBig = r.body.length > SAVE_RESPONSE_LIMIT;
       meta.append(
-        el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(saveResponse) }, "Save response"),
+        el(
+          "button",
+          {
+            class: "btn-secondary btn-small",
+            type: "button",
+            disabled: tooBig,
+            title: tooBig ? `Too large to keep in Fiberline (over ${formatBytes(SAVE_RESPONSE_LIMIT)}). Use "Save to file".` : "Keep this response with the request",
+            onclick: () => run(saveResponse),
+          },
+          "Save response",
+        ),
       );
     }
 
@@ -5272,7 +5557,22 @@
     } else {
       // Kept while the same response is shown, so scroll, caret and search survive re-renders.
       if (!responseView || responseView.r !== r) {
-        responseView = { r, node: createCodeEditor({ value: responseText(r), readOnly: true, label: "Response body", vars: false }) };
+        const editor = createCodeEditor({ value: responseText(r), readOnly: true, label: "Response body", vars: false });
+        const node =
+          r.body.length > RESPONSE_VIEW_LIMIT
+            ? el(
+                "div",
+                { class: "big-response" },
+                el(
+                  "div",
+                  { class: "big-response-note" },
+                  el("span", {}, `Large response (${formatBytes(r.sizeBytes || r.body.length)}). Showing the first ${formatBytes(RESPONSE_VIEW_LIMIT)}, not formatted.`),
+                  el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(() => saveResponseToFile(r)) }, "Save to file…"),
+                ),
+                editor,
+              )
+            : editor;
+        responseView = { r, node };
       }
       if (body.firstChild !== responseView.node) body.replaceChildren(responseView.node);
     }
@@ -5281,15 +5581,40 @@
   let responseView = null;
 
   // JSON is re-indented without parsing values, so large numbers stay exact.
+  // Responses over this size are shown cut short (the window stays responsive); the whole body
+  // can still be copied or saved to a file.
+  const RESPONSE_VIEW_LIMIT = 2 * 1024 * 1024; // about 1.5 s to lay out the first time
+  // Saved responses go to the backend, which takes request bodies up to 40 MB.
+  const SAVE_RESPONSE_LIMIT = 20 * 1024 * 1024;
+
   function responseText(r) {
     if (r.prettyBody === undefined) {
-      try {
-        r.prettyBody = beautifyJson(r.body);
-      } catch {
-        r.prettyBody = r.body;
+      if (r.body.length > RESPONSE_VIEW_LIMIT) {
+        r.prettyBody = r.body.slice(0, RESPONSE_VIEW_LIMIT);
+      } else {
+        try {
+          r.prettyBody = beautifyJson(r.body);
+        } catch {
+          r.prettyBody = r.body;
+        }
       }
     }
     return r.prettyBody;
+  }
+
+  function responseFileExt(r) {
+    const type = ((r.headers || []).find((h) => h.key.toLowerCase() === "content-type") || {}).value || "";
+    if (/json/i.test(type)) return "json";
+    if (/xml/i.test(type)) return "xml";
+    if (/html/i.test(type)) return "html";
+    if (/csv/i.test(type)) return "csv";
+    return "txt";
+  }
+
+  async function saveResponseToFile(r) {
+    const ext = responseFileExt(r);
+    const name = `${(S.draft && S.draft.name.trim()) || "response"}.${ext}`;
+    if (await invoke("save_text_file", { name, contents: r.body, ext })) toast("Response saved", "ok");
   }
 
   async function copyText(text) {
@@ -5495,6 +5820,10 @@
     S.lastSent = snapshotOf(S.draft);
     S.sending = true;
     const draft = S.draft;
+    S.sendingDraft = draft;
+    S.sendStarted = Date.now();
+    // A ticking "Waiting… 12 s" so a slow API does not look like a hung app.
+    const ticker = setInterval(() => S.draft === draft && renderResponse(), 1000);
     // The person may switch tabs while waiting: the response goes to the tab that sent it.
     const deliver = (res) => {
       if (S.draft === draft) S.response = res;
@@ -5516,7 +5845,9 @@
       entry.error = asFailure(err);
       deliver({ error: entry.error.message, failure: entry.error });
     } finally {
+      clearInterval(ticker);
       S.sending = false;
+      S.sendingDraft = null;
       logConsole(entry);
       renderRequestBar();
       renderResponse();
@@ -5835,7 +6166,7 @@
         ? el(
             "div",
             { class: "con-error" },
-            el("strong", {}, `${err.kind} error`),
+            el("strong", {}, err.kind === "Cancelled" ? "Cancelled" : `${err.kind} error`),
             el("div", {}, err.message),
             err.hint ? el("div", { class: "con-hint" }, err.hint) : null,
             (err.causes || []).length > 1
@@ -6600,7 +6931,7 @@
     $("new-btn").onclick = openNewDialog;
     $("delete-request").onclick = () => run(deleteDraft);
     $("vars-btn").onclick = () => run(() => openEnvironmentsPage());
-    $("send").onclick = () => run(send);
+    $("send").onclick = () => run(() => (S.sending ? invoke("cancel_request") : send()));
     $("code-btn").onclick = () => setSnippetOpen(!SNIP.open);
     $("console-btn").onclick = () => toggleConsole();
 
@@ -6701,6 +7032,7 @@
     S.me = me;
     setWindowTitle(me);
     showApp();
+    if (me.must_change_password && !(await forcePasswordChange())) return;
     if (!updateChecked) {
       updateChecked = true;
       setTimeout(() => checkForUpdates(false), 3000);

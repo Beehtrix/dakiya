@@ -16,7 +16,13 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const ALLOWED_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+/// Calls to Fiberline's own backend.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Requests sent by the user: connecting must finish within this time...
+const SEND_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// ...and after that the request runs as long as it needs (slow APIs, long downloads), unless the
+/// server sends nothing at all for this long. The user can also press Cancel.
+const SEND_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 // ---------- Shared types ----------
 
@@ -39,6 +45,8 @@ struct AppState {
     instance: Mutex<Option<Instance>>,
     /// %LOCALAPPDATA%\com.fiberline.desktop. Holds approved-files.json.
     data_dir: Mutex<Option<PathBuf>>,
+    /// Stops the request being sent (Cancel button). Set while `send_request` runs.
+    send_cancel: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// An update found by `check_update`, kept until `install_update` installs it.
     pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
 }
@@ -641,8 +649,10 @@ fn error_causes(err: &(dyn std::error::Error + 'static)) -> Vec<String> {
 fn classify(err: &reqwest::Error, causes: &[String]) -> (String, Option<String>) {
     let all = causes.join(" | ").to_ascii_lowercase();
     let has = |needle: &str| all.contains(needle);
-    let (kind, hint) = if err.is_timeout() {
-        ("Timeout", format!("No response within {} s.", REQUEST_TIMEOUT.as_secs()))
+    let (kind, hint) = if err.is_timeout() && err.is_connect() {
+        ("Timeout", format!("Could not connect within {} s. Is the host reachable from this network?", SEND_CONNECT_TIMEOUT.as_secs()))
+    } else if err.is_timeout() {
+        ("Timeout", format!("The server sent nothing for {} minutes.", SEND_IDLE_TIMEOUT.as_secs() / 60))
     } else if has("unknownissuer") || has("unknown issuer") || has("self signed") || has("self-signed") {
         ("TLS", "The server's certificate is not signed by a trusted authority (self-signed or a private CA). Install that CA in Windows, or use http for local testing.".to_string())
     } else if has("notvalidforname") || has("not valid for name") || has("certificate is not valid for") {
@@ -735,7 +745,8 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
     });
 
     let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(SEND_CONNECT_TIMEOUT)
+        .read_timeout(SEND_IDLE_TIMEOUT)
         .redirect(policy)
         .danger_accept_invalid_certs(input.ignore_tls)
         .build()
@@ -804,21 +815,44 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
     };
 
     let started = Instant::now();
-    let response = client
-        .execute(request)
-        .await
-        .map_err(|e| failure_from(&e, &sent, &redirects, started))?;
+    let work = async {
+        let response = client.execute(request).await?;
+        let status = response.status();
+        let headers = header_list(response.headers());
+        let final_url = response.url().to_string();
+        let http_version = format!("{:?}", response.version());
+        let remote_addr = response.remote_addr().map(|a| a.to_string());
+        let bytes = response.bytes().await?;
+        Ok::<_, reqwest::Error>((status, headers, final_url, http_version, remote_addr, bytes))
+    };
 
-    let status = response.status();
-    let headers = header_list(response.headers());
-    let final_url = response.url().to_string();
-    let http_version = format!("{:?}", response.version());
-    let remote_addr = response.remote_addr().map(|a| a.to_string());
-
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| failure_from(&e, &sent, &redirects, started))?;
+    // Cancel stops the request at any point, also while the body is still arriving.
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    if let Ok(mut slot) = state.send_cancel.lock() {
+        *slot = Some(cancel.clone());
+    }
+    let outcome = tokio::select! {
+        result = work => Some(result),
+        _ = cancel.notified() => None,
+    };
+    if let Ok(mut slot) = state.send_cancel.lock() {
+        if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            *slot = None;
+        }
+    }
+    let Some(result) = outcome else {
+        return Err(SendFailure {
+            message: "Cancelled".to_string(),
+            kind: "Cancelled".to_string(),
+            hint: Some(format!("Stopped after {:.1} s.", started.elapsed().as_secs_f64())),
+            causes: Vec::new(),
+            sent: Some(sent),
+            redirects: redirects.lock().map(|r| r.clone()).unwrap_or_default(),
+            duration_ms: started.elapsed().as_millis() as u64,
+        });
+    };
+    let (status, headers, final_url, http_version, remote_addr, bytes) =
+        result.map_err(|e| failure_from(&e, &sent, &redirects, started))?;
 
     Ok(SendResponse {
         status: status.as_u16(),
@@ -834,6 +868,14 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
         redirects: redirects.lock().map(|r| r.clone()).unwrap_or_default(),
         tls_unverified: input.ignore_tls,
     })
+}
+
+/// Stops the request `send_request` is waiting for, if any.
+#[tauri::command]
+fn cancel_request(state: State<'_, AppState>) {
+    if let Some(cancel) = state.send_cancel.lock().ok().and_then(|slot| slot.clone()) {
+        cancel.notify_one();
+    }
 }
 
 // ---------- Files for form-data ----------
@@ -900,6 +942,38 @@ async fn pick_file(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<
     approve(&state, &path)?;
     let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Some(PickedFile { path, name, size: meta.len() }))
+}
+
+/// Saves text the app made (for example new users' passwords) where the user chooses in the
+/// system dialog. Returns false when the dialog is cancelled.
+#[tauri::command]
+async fn save_text_file(
+    app: tauri::AppHandle,
+    name: String,
+    contents: String,
+    ext: Option<String>,
+) -> Result<bool, String> {
+    if contents.len() > 512 * 1024 * 1024 {
+        return Err("The file is too large to save.".into());
+    }
+    let ext = match ext.as_deref() {
+        Some(e @ ("json" | "xml" | "html" | "txt")) => e.to_string(),
+        _ => "csv".to_string(),
+    };
+    let name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
+        .take(80)
+        .collect();
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_file_name(&name).add_filter(ext.to_uppercase(), &[ext.as_str()]).blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(chosen) = chosen else { return Ok(false) };
+    let path = chosen.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, contents).map_err(|e| format!("Could not save the file: {e}"))?;
+    Ok(true)
 }
 
 fn mime_for(name: &str) -> &'static str {
@@ -1047,6 +1121,7 @@ fn main() {
         user: Mutex::new(None),
         instance: Mutex::new(None),
         data_dir: Mutex::new(None),
+        send_cancel: Mutex::new(None),
         pending_update: Mutex::new(None),
     };
 
@@ -1074,10 +1149,57 @@ fn main() {
             forget_remembered,
             api_call,
             send_request,
+            cancel_request,
             pick_file,
+            save_text_file,
             check_update,
             install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fiberline");
+}
+
+#[cfg(test)]
+mod send_timeout_tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    /// A server that answers at once, then sends the body in pieces with pauses between them.
+    fn trickle_server(pieces: usize, pause: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body_len = pieces * 2;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n").unwrap();
+            for _ in 0..pieces {
+                std::thread::sleep(pause);
+                stream.write_all(b"ok").unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    fn client(idle: Duration) -> reqwest::Client {
+        reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).read_timeout(idle).build().unwrap()
+    }
+
+    #[test]
+    fn slow_body_longer_than_idle_limit_still_arrives() {
+        // 4 pauses of 700 ms = 2.8 s in total, with an idle limit of 1.5 s.
+        let url = trickle_server(4, Duration::from_millis(700));
+        let body = tauri::async_runtime::block_on(async { client(Duration::from_millis(1500)).get(url).send().await?.text().await });
+        assert_eq!(body.unwrap(), "okokokok");
+    }
+
+    #[test]
+    fn silence_longer_than_idle_limit_times_out() {
+        let url = trickle_server(2, Duration::from_millis(1500));
+        let result = tauri::async_runtime::block_on(async { client(Duration::from_millis(500)).get(url).send().await?.text().await });
+        assert!(result.unwrap_err().is_timeout());
+    }
 }
