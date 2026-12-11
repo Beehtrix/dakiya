@@ -113,6 +113,10 @@ if not DEBUG:
     CSRF_COOKIE_SECURE = True
     X_FRAME_OPTIONS = "DENY"
 
+# Django refuses request bodies over 2.5 MB by default. A raw request body may be 25 MB (see
+# MAX_RAW_BODY_BYTES), sent as JSON with escaping, so allow some room above that.
+DATA_UPLOAD_MAX_MEMORY_SIZE = 40 * 1024 * 1024
+
 REST_FRAMEWORK = {
     # Authelia (via Caddy forward_auth) is the primary identity source. Session auth serves the Django admin.
     "DEFAULT_AUTHENTICATION_CLASSES": [

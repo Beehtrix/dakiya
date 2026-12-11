@@ -9,6 +9,7 @@ urlpatterns = [
     path("people/", views.people, name="people"),
     path("me/password/", admin_api.ChangeOwnPasswordView.as_view(), name="me-password"),
     path("admin/users/", admin_api.UserListView.as_view(), name="admin-users"),
+    path("admin/users/import/", admin_api.ImportUsersView.as_view(), name="admin-users-import"),
     re_path(rf"^admin/users/{USERNAME}/$", admin_api.UserDetailView.as_view(), name="admin-user"),
     re_path(rf"^admin/users/{USERNAME}/reset-password/$", admin_api.ResetPasswordView.as_view(), name="admin-user-reset"),
     re_path(

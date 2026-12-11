@@ -12,6 +12,9 @@ class User(AbstractUser):
 
     # Last API call, updated at most every few minutes (see authentication.py).
     last_seen_at = models.DateTimeField(null=True, blank=True)
+    # Set when an admin creates the account or resets its password: the generated password must be
+    # replaced before anything else (see authentication.py). Cleared when the user changes it.
+    must_change_password = models.BooleanField(default=False)
 
 
 class AuditEntry(models.Model):

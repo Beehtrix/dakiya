@@ -22,6 +22,7 @@ def me(request):
             "display_name": request.headers.get("Remote-Name", "").strip() or user.username,
             "groups": groups,
             "is_admin": ADMIN_GROUP in groups,
+            "must_change_password": user.must_change_password,
         }
     )
 

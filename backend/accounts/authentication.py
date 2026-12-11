@@ -7,6 +7,8 @@ from rest_framework import authentication, exceptions
 ADMIN_GROUP = "fiberline-admins"
 # "Last seen" is written at most this often, so reads do not turn into writes.
 LAST_SEEN_STEP = timedelta(minutes=5)
+# All a user with a temporary password may call until they choose their own.
+PASSWORD_CHANGE_PATHS = ("/api/me/", "/api/me/password/")
 
 
 class AutheliaHeaderAuthentication(authentication.BaseAuthentication):
@@ -50,6 +52,11 @@ class AutheliaHeaderAuthentication(authentication.BaseAuthentication):
             changed.append("last_seen_at")
         if changed:
             user.save(update_fields=changed)
+
+        if user.must_change_password and request.path not in PASSWORD_CHANGE_PATHS:
+            raise exceptions.PermissionDenied(
+                "Choose your own password before going on.", code="password_change_required"
+            )
 
         user.directory_groups = groups
         return (user, None)

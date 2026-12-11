@@ -144,6 +144,11 @@ def _validate_file_row(row):
         raise serializers.ValidationError("Only file rows can have a file path.")
 
 
+# Raw bodies are stored in the database. Files (Binary, form-data) are read on the user's computer
+# when sending and are limited there (100 MB), not here.
+MAX_RAW_BODY_BYTES = 25 * 1024 * 1024
+
+
 class ApiRequestSerializer(serializers.ModelSerializer):
     class Meta:
         model = ApiRequest
@@ -175,6 +180,13 @@ class ApiRequestSerializer(serializers.ModelSerializer):
 
     def validate_body_fields(self, value):
         return _validate_kv_list(value, "body_fields")
+
+    def validate_body_raw(self, value):
+        if len(value.encode("utf-8")) > MAX_RAW_BODY_BYTES:
+            raise serializers.ValidationError(
+                f"A raw body can be at most {MAX_RAW_BODY_BYTES // (1024 * 1024)} MB. Send larger files as a Binary body."
+            )
+        return value
 
     def validate(self, attrs):
         collection = attrs.get("collection", getattr(self.instance, "collection", None))

@@ -5,7 +5,10 @@ endpoints. Every change is written to AuditEntry. Passwords are never stored or 
 a new temporary password is returned once, to the admin who asked for it.
 """
 
+import csv
+import io
 import logging
+import re
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
@@ -83,6 +86,14 @@ def audit(request, action, target, details=None):
 def sync_local_user(username, *, role, active):
     """Keeps the local copy in step, so a disabled user is refused at once, not only at the gateway."""
     User.objects.filter(username=username).update(is_active=active, is_staff=active and role == "admin")
+
+
+def require_password_change(du):
+    """The user must replace the password an admin was just given before using Fiberline."""
+    user, _ = User.objects.get_or_create(username=du.username, defaults={"email": du.email})
+    if not user.must_change_password:
+        user.must_change_password = True
+        user.save(update_fields=["must_change_password"])
 
 
 def user_json(du, local=None, workspaces=0, collections=0):
@@ -181,8 +192,143 @@ class UserListView(APIView):
         )
         # Someone deleted earlier and created again under the same name gets their record back.
         sync_local_user(du.username, role=du.role, active=True)
+        require_password_change(du)
         audit(request, "user.create", du.username, {"role": du.role, "email": du.email, "display_name": du.display_name})
         return Response({"user": user_json(du), "temporary_password": password}, status=201)
+
+
+IMPORT_MAX_ROWS = 500
+IMPORT_MAX_BYTES = 256 * 1024
+IMPORT_COLUMNS = {
+    "username": "username",
+    "user": "username",
+    "name": "display_name",
+    "display_name": "display_name",
+    "display name": "display_name",
+    "full name": "display_name",
+    "email": "email",
+    "e-mail": "email",
+    "mail": "email",
+    "role": "role",
+}
+
+
+class ImportSerializer(serializers.Serializer):
+    csv = serializers.CharField(max_length=IMPORT_MAX_BYTES, trim_whitespace=False)
+    dry_run = serializers.BooleanField(default=False)
+
+
+def name_from_email(email):
+    local = email.split("@", 1)[0]
+    return " ".join(p.capitalize() for p in re.split(r"[._-]+", local) if p) or local
+
+
+def parse_import(text, existing):
+    """Reads the CSV into rows and per-row problems. `existing` maps usernames and emails in use.
+
+    Columns (header row, any order, case ignored): email (required), name, username, role.
+    A blank name comes from the email; a blank username is the part of the email before @;
+    a blank role is viewer.
+    """
+    reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
+    try:
+        header = next(reader)
+    except StopIteration:
+        raise ValidationError({"csv": ["The file is empty."]}) from None
+    columns = [IMPORT_COLUMNS.get(h.strip().lower()) for h in header]
+    if "email" not in columns:
+        raise ValidationError({"csv": ["The first row must name the columns, and one of them must be email."]})
+
+    rows, errors = [], []
+    seen_users, seen_emails = {}, {}
+    for line, values in enumerate(reader, start=2):
+        if not any(v.strip() for v in values):
+            continue
+        if len(rows) >= IMPORT_MAX_ROWS:
+            raise ValidationError({"csv": [f"Import at most {IMPORT_MAX_ROWS} users at a time."]})
+        raw = {}
+        for column, value in zip(columns, values):
+            if column and column not in raw:
+                raw[column] = value.strip()
+        email = raw.get("email", "")
+        row = {
+            "line": line,
+            "email": email,
+            "username": raw.get("username", "") or email.split("@", 1)[0].lower(),
+            "display_name": raw.get("display_name", "") or (name_from_email(email) if email else ""),
+            "role": (raw.get("role", "") or "viewer").lower(),
+        }
+        data = CreateUserSerializer(data=row)
+        problems = []
+        if not data.is_valid():
+            for field, messages in data.errors.items():
+                problems += [f"{field.replace('_', ' ')}: {m}" for m in messages]
+        username, mail = row["username"], email.lower()
+        if username in existing["usernames"]:
+            problems.append(f'username: "{username}" already exists.')
+        elif username in seen_users:
+            problems.append(f'username: "{username}" is also on line {seen_users[username]}.')
+        if mail and mail in existing["emails"]:
+            problems.append(f"email: {email} already belongs to {existing['emails'][mail]}.")
+        elif mail and mail in seen_emails:
+            problems.append(f"email: also on line {seen_emails[mail]}.")
+        seen_users.setdefault(username, line)
+        if mail:
+            seen_emails.setdefault(mail, line)
+        rows.append(row)
+        if problems:
+            errors.append({"line": line, "messages": problems})
+    if not rows:
+        raise ValidationError({"csv": ["The file has no users after the header row."]})
+    return rows, errors
+
+
+class ImportUsersView(APIView):
+    """Adds many users from CSV text. Checks every row first and adds nobody if any row is wrong.
+
+    Each new user gets a generated password, returned once, and must change it at first sign-in.
+    `dry_run` only checks. The directory cannot add users in one transaction: if it fails part way,
+    the users added so far are returned with their passwords and the rest are listed as not added.
+    """
+
+    permission_classes = [IsAuthenticated, IsDirectoryAdmin]
+
+    def post(self, request):
+        data = ImportSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        directory = get_directory()
+        current = call_directory(directory.list_users)
+        existing = {
+            "usernames": {u.username.lower() for u in current},
+            "emails": {u.email.lower(): u.username for u in current if u.email},
+        }
+        rows, errors = parse_import(data.validated_data["csv"], existing)
+        preview = [{k: r[k] for k in ("line", "username", "display_name", "email", "role")} for r in rows]
+        if data.validated_data["dry_run"]:
+            return Response({"rows": preview, "errors": errors})
+        if errors:
+            return Response({"rows": preview, "errors": errors}, status=400)
+
+        created, failed = [], []
+        for index, row in enumerate(rows):
+            password = generate_password()
+            try:
+                du = directory.create_user(row["username"], row["display_name"], row["email"], row["role"], password)
+            except UserExists as exc:
+                failed.append({"line": row["line"], "username": row["username"], "message": str(exc)})
+                continue
+            except (DirectoryUnavailable, LDAPException):
+                log.exception("Directory failed during CSV import")
+                failed += [
+                    {"line": r["line"], "username": r["username"], "message": "Not added: the directory stopped answering."}
+                    for r in rows[index:]
+                ]
+                break
+            sync_local_user(du.username, role=du.role, active=True)
+            require_password_change(du)
+            audit(request, "user.create", du.username, {"role": du.role, "email": du.email, "display_name": du.display_name, "source": "csv"})
+            created.append({**user_json(du), "temporary_password": password})
+        return Response({"created": created, "failed": failed}, status=201 if created else 409)
 
 
 class UserDetailView(APIView):
@@ -260,7 +406,10 @@ class ResetPasswordView(APIView):
         if username == request.user.username:
             raise ValidationError({"detail": "Change your own password from the account menu."})
         password = generate_password()
-        call_directory(get_directory().set_password, username, password)
+        directory = get_directory()
+        du = call_directory(directory.get_user, username)
+        call_directory(directory.set_password, username, password)
+        require_password_change(du)
         audit(request, "user.reset_password", username)
         return Response({"temporary_password": password})
 
@@ -323,5 +472,6 @@ class ChangeOwnPasswordView(APIView):
             audit(request, "password.wrong", username)
             raise ValidationError({"current_password": ["This is not your current password."]})
         call_directory(directory.set_password, username, data.validated_data["new_password"])
+        User.objects.filter(username=username).update(must_change_password=False)
         audit(request, "password.change", username)
         return Response(status=204)
