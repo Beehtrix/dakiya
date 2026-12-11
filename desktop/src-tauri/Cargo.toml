@@ -1,6 +1,6 @@
 [package]
 name = "fiberline-desktop"
-version = "0.1.7"
+version = "0.1.8"
 description = "Fiberline: internal API client"
 authors = ["Fiberline"]
 edition = "2021"
