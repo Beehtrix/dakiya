@@ -55,12 +55,17 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         self._require_admin(serializer.instance)
         before = serializer.instance.visibility
+        old_name = serializer.instance.name
         workspace = serializer.save()
         if workspace.visibility != before:
             audit(self.request, "workspace.visibility", workspace.name, {"visibility": workspace.visibility})
+        if workspace.name != old_name:
+            audit(self.request, "workspace.rename", workspace.name, {"from": old_name})
 
+    @transaction.atomic
     def perform_destroy(self, instance):
         self._require_admin(instance)
+        audit(self.request, "workspace.delete", instance.name, {"id": instance.id})
         instance.delete()
 
     def _require_admin(self, workspace):
