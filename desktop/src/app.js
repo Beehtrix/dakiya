@@ -82,6 +82,7 @@
     copy: "M5.75 5.75h7.5v7.5h-7.5zM3.25 10.25h-.5v-7.5h7.5v.5",
     check: "M3 8.5l3 3 7-7",
     wrap: "M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H8.5M10 10.5L8.5 12l1.5 1.5M2.5 12h3",
+    chart: "M2.5 13.25h11M4 13.25v-4M7 13.25v-8M10 13.25v-5.5M13 13.25v-9.5",
     bulb: "M8 1.75a4.25 4.25 0 0 0-2.5 7.7c.5.4.75.9.75 1.55v.25h3.5V11c0-.65.25-1.15.75-1.55A4.25 4.25 0 0 0 8 1.75zM6.25 13.25h3.5M7 14.75h2",
   };
 
@@ -3433,6 +3434,8 @@
     [ALL_WS_TAB]: { page: "allws", name: "All workspaces", icon: "▦", open: () => openAllWorkspaces() },
   };
   // Feedback: the list is a fixed page tab, and every ticket gets a tab of its own ("fb-<n>").
+  const ANALYTICS_TAB = "analytics";
+  PAGE_TABS[ANALYTICS_TAB] = { page: "analytics", name: "Analytics", icon: "\u25a5", open: () => openAnalytics() };
   PAGE_TABS[FEEDBACK_TAB] = { page: "feedback", name: "Feedback", icon: "\u270e", open: () => openFeedbackList() };
   const pageDef = (id) => {
     if (PAGE_TABS[id]) return PAGE_TABS[id];
@@ -5014,6 +5017,262 @@
     page.replaceChildren(head, meta, el("div", { class: "fb-thread" }, ...ticket.messages.map(message)), composer);
   }
 
+
+  // ---------- Analytics (admins) ----------
+  //
+  // Reads /api/analytics/, which is built from hourly summary tables, so opening it is cheap and the
+  // numbers are at most about an hour old. Charts are plain SVG; hover a bar or point for the value.
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function svgNode(tag, attrs = {}, ...kids) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    node.append(...kids.filter((k) => k !== null && k !== undefined));
+    return node;
+  }
+  const num = (n) => Number(n || 0).toLocaleString("en-IN");
+  const dayLabel = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+
+  async function openAnalytics() {
+    if (!isAdmin()) return toast("Only Fiberline admins can see analytics.", "error");
+    if (S.page === "request" && !(await leaveDraft())) return;
+    S.an = S.an || { days: 30, data: null, error: null, loading: false };
+    ensurePageTab(ANALYTICS_TAB);
+    S.page = "analytics";
+    renderAll();
+    await reloadAnalytics();
+  }
+
+  async function reloadAnalytics() {
+    const A = S.an;
+    if (!A) return;
+    A.loading = true;
+    renderAnalytics();
+    try {
+      A.data = await api("GET", `/api/analytics/?days=${A.days}`);
+      A.error = null;
+    } catch (err) {
+      A.error = errText(err);
+    }
+    A.loading = false;
+    renderAnalytics();
+  }
+
+  // Round-number axis maximum, so the gridlines read naturally.
+  function niceMax(value) {
+    if (value <= 4) return 4;
+    const pow = 10 ** Math.floor(Math.log10(value));
+    for (const step of [1, 2, 2.5, 5, 10]) if (value <= step * pow) return step * pow;
+    return 10 * pow;
+  }
+
+  // Shared frame for the two time charts: gridlines, y labels, a few date labels, hover columns.
+  function timeChart({ days, valueOf, draw, tip, label }) {
+    const W = 720;
+    const H = 190;
+    const pad = { l: 40, r: 8, t: 8, b: 22 };
+    const pw = W - pad.l - pad.r;
+    const ph = H - pad.t - pad.b;
+    const max = niceMax(Math.max(...days.map(valueOf), 1));
+    const x = (i) => pad.l + (pw * (i + 0.5)) / days.length;
+    const y = (v) => pad.t + ph - (ph * v) / max;
+    const svg = svgNode("svg", { class: "an-chart", viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": label });
+    for (let g = 0; g <= 4; g++) {
+      const v = (max * g) / 4;
+      svg.append(
+        svgNode("line", { class: "an-grid", x1: pad.l, x2: W - pad.r, y1: y(v), y2: y(v) }),
+        svgNode("text", { class: "an-axis", x: pad.l - 6, y: y(v) + 3.5, "text-anchor": "end" }, num(v)),
+      );
+    }
+    const every = Math.max(1, Math.ceil(days.length / 6));
+    days.forEach((d, i) => {
+      if (i % every === 0 || i === days.length - 1) {
+        if (i === days.length - 1 && i % every !== 0 && days.length - 1 - (i - (i % every)) < every / 2) return;
+        svg.append(svgNode("text", { class: "an-axis", x: x(i), y: H - 6, "text-anchor": "middle" }, dayLabel(d.date)));
+      }
+    });
+    draw(svg, { x, y, pad, pw, ph, n: days.length, baseline: pad.t + ph });
+    // Hover columns, wider than the marks themselves.
+    days.forEach((d, i) => {
+      svg.append(svgNode("rect", { class: "an-hit", x: pad.l + (pw * i) / days.length, y: pad.t, width: pw / days.length, height: ph }, svgNode("title", {}, tip(d))));
+    });
+    return svg;
+  }
+
+  function requestsChart(days) {
+    return timeChart({
+      days,
+      label: "Requests sent per day",
+      valueOf: (d) => d.requests,
+      tip: (d) => `${dayLabel(d.date)}: ${num(d.requests)} requests, ${num(d.errors)} with errors`,
+      draw(svg, { x, y, pw, n, baseline }) {
+        const slot = pw / n;
+        const bar = Math.max(2, slot - 2); // 2px gap between bars
+        days.forEach((d, i) => {
+          const ok = d.requests - d.errors;
+          const left = x(i) - bar / 2;
+          if (ok > 0) svg.append(svgNode("rect", { class: "an-bar", x: left, y: y(ok), width: bar, height: baseline - y(ok), rx: Math.min(3, bar / 2) }));
+          if (d.errors > 0) svg.append(svgNode("rect", { class: "an-bar err", x: left, y: y(d.requests), width: bar, height: Math.max(2, y(ok) - y(d.requests) - 1.5), rx: Math.min(3, bar / 2) }));
+        });
+      },
+    });
+  }
+
+  function usersChart(days) {
+    return timeChart({
+      days,
+      label: "Active users per day",
+      valueOf: (d) => d.active_users,
+      tip: (d) => `${dayLabel(d.date)}: ${num(d.active_users)} active ${d.active_users === 1 ? "person" : "people"}`,
+      draw(svg, { x, y }) {
+        const points = days.map((d, i) => `${x(i)},${y(d.active_users)}`).join(" ");
+        svg.append(svgNode("polyline", { class: "an-line", points }));
+        if (days.length <= 31) days.forEach((d, i) => svg.append(svgNode("circle", { class: "an-dot", cx: x(i), cy: y(d.active_users), r: 3.5 })));
+      },
+    });
+  }
+
+  // A ranked list with a bar behind each value, in one colour (the order carries the meaning).
+  function rankList(title, rows, { name, sub, value, valueLabel, empty }) {
+    const max = Math.max(...rows.map(value), 1);
+    return el(
+      "section",
+      { class: "an-card" },
+      el("h3", {}, title),
+      rows.length
+        ? el(
+            "ol",
+            { class: "an-rank" },
+            rows.map((r) => {
+              const fill = el("i", { class: "an-fill" });
+              fill.style.setProperty("width", `${Math.max(2, (100 * value(r)) / max)}%`);
+              return el(
+                "li",
+                { title: `${name(r)}${sub(r) ? ` · ${sub(r)}` : ""}` },
+                el("div", { class: "an-rank-row" }, el("span", { class: "an-name" }, name(r)), el("span", { class: "an-val" }, valueLabel(r))),
+                el("div", { class: "an-track" }, fill),
+                sub(r) ? el("div", { class: "an-sub" }, sub(r)) : null,
+              );
+            }),
+          )
+        : el("p", { class: "muted" }, empty),
+    );
+  }
+
+  function kpi(label, value, note) {
+    return el("div", { class: "an-kpi" }, el("div", { class: "an-kpi-label" }, label), el("div", { class: "an-kpi-value" }, value), note ? el("div", { class: "an-kpi-note" }, note) : null);
+  }
+
+  function renderAnalytics() {
+    const page = $("analytics-page");
+    if (S.page !== "analytics" || !S.an) {
+      page.replaceChildren();
+      return;
+    }
+    const A = S.an;
+    const d = A.data;
+    const range = el(
+      "select",
+      {
+        class: "select",
+        "aria-label": "Period",
+        onchange: (e) => {
+          A.days = Number(e.target.value);
+          run(reloadAnalytics);
+        },
+      },
+      [7, 30, 90].map((n) => el("option", { value: n, selected: n === A.days }, `Last ${n} days`)),
+    );
+    const head = el(
+      "div",
+      { class: "env-page-head" },
+      el("h2", {}, "Analytics"),
+      el(
+        "div",
+        { class: "row-actions" },
+        d && d.ready ? el("span", { class: "muted" }, `Updated ${whenText(d.updated_at)} · refreshes every hour`) : null,
+        range,
+        el("button", { class: "btn-secondary btn-small", type: "button", disabled: A.loading, onclick: () => run(reloadAnalytics) }, A.loading ? "Loading…" : "Reload"),
+        el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: () => run(() => closeTab(ANALYTICS_TAB)) }, "Close"),
+      ),
+    );
+
+    let body;
+    if (A.error) body = el("div", { class: "error-text" }, A.error);
+    else if (!d) body = el("div", { class: "an-skeleton" }, [1, 2, 3, 4].map(() => el("i", { class: "skel an-skel" })));
+    else if (!d.ready) body = el("p", { class: "muted" }, "No numbers yet. The first summary is made within the hour after the job starts; until then there is nothing to show.");
+    else {
+      const rate = d.requests ? `${((100 * d.errors) / d.requests).toFixed(1)}%` : "–";
+      const share = (n) => (d.totals.users ? `of ${num(d.totals.users)} people` : "");
+      body = el(
+        "div",
+        { class: "an-body" },
+        el(
+          "div",
+          { class: "an-kpis" },
+          kpi("Active today", num(d.active_users.today), share()),
+          kpi("Active, 7 days", num(d.active_users.week), share()),
+          kpi("Active, 30 days", num(d.active_users.month), share()),
+          kpi(`Requests sent`, num(d.requests), `last ${d.range_days} days`),
+          kpi("With errors", rate, `${num(d.errors)} of ${num(d.requests)}; 4xx, 5xx or no reply`),
+          kpi("Workspaces", num(d.totals.workspaces), `${num(d.totals.collections)} collections`),
+          kpi("Saved requests", num(d.totals.saved_requests), "across all workspaces"),
+        ),
+        el(
+          "section",
+          { class: "an-card" },
+          el("div", { class: "an-card-head" }, el("h3", {}, "Requests per day"), el("span", { class: "an-legend" }, el("i", { class: "an-key" }), "Sent", el("i", { class: "an-key err" }), "With errors")),
+          requestsChart(d.daily),
+        ),
+        el("section", { class: "an-card" }, el("h3", {}, "People active per day"), el("p", { class: "muted an-note" }, "Counts anyone who sent a request or had a workspace open."), usersChart(d.daily)),
+        el(
+          "div",
+          { class: "an-grid2" },
+          rankList("Busiest workspaces", d.workspaces, {
+            name: (r) => r.name,
+            sub: (r) => `${num(r.active_users)} ${r.active_users === 1 ? "person" : "people"} · last active ${whenText(r.last_active)}`,
+            value: (r) => r.requests,
+            valueLabel: (r) => `${num(r.requests)} requests`,
+            empty: "No activity in this period.",
+          }),
+          rankList("Busiest collections", d.collections, {
+            name: (r) => r.name,
+            sub: (r) => `${r.collection__workspace__name || ""} · ${num(r.active_users)} ${r.active_users === 1 ? "person" : "people"}`,
+            value: (r) => r.requests,
+            valueLabel: (r) => `${num(r.requests)} requests`,
+            empty: "No requests sent in this period.",
+          }),
+          rankList("Most active people", d.users, {
+            name: (r) => r.name,
+            sub: (r) => `${r.username} · ${num(r.active_days)} ${r.active_days === 1 ? "day" : "days"} active`,
+            value: (r) => r.requests,
+            valueLabel: (r) => `${num(r.requests)} requests`,
+            empty: "No activity in this period.",
+          }),
+          rankList(
+            "Methods",
+            Object.entries(d.methods)
+              .map(([method, requests]) => ({ method, requests }))
+              .sort((a, b) => b.requests - a.requests),
+            { name: (r) => r.method, sub: () => "", value: (r) => r.requests, valueLabel: (r) => num(r.requests), empty: "No requests sent in this period." },
+          ),
+        ),
+        el(
+          "details",
+          { class: "an-table" },
+          el("summary", {}, "Show the daily numbers as a table"),
+          el(
+            "table",
+            { class: "headers-table" },
+            el("tr", {}, ...["Day", "Requests", "With errors", "People active"].map((t) => el("th", {}, t))),
+            [...d.daily].reverse().map((r) => el("tr", {}, el("td", {}, dayLabel(r.date)), el("td", {}, num(r.requests)), el("td", {}, num(r.errors)), el("td", {}, num(r.active_users)))),
+          ),
+        ),
+      );
+    }
+    redrawKeepingScroll(page, () => [head, el("div", { class: "admin-body" }, body)]);
+  }
+
   function renderAll() {
     saveLastPlace();
     $("env-page").classList.toggle("hidden", S.page !== "env");
@@ -5021,6 +5280,7 @@
     $("wsettings-page").classList.toggle("hidden", S.page !== "wsettings");
     $("allws-page").classList.toggle("hidden", S.page !== "allws");
     $("fb-page").classList.toggle("hidden", S.page !== "feedback");
+    $("analytics-page").classList.toggle("hidden", S.page !== "analytics");
     $("fbticket-page").classList.toggle("hidden", S.page !== "fbticket");
     $("request-view").classList.toggle("hidden", S.page !== "request");
     renderEnvPage();
@@ -5029,6 +5289,7 @@
     renderAllWorkspaces();
     renderFeedbackList();
     renderFeedbackTicket();
+    renderAnalytics();
     renderSidebar();
     renderTabs();
     renderHeader();
@@ -6568,6 +6829,7 @@
     S.lastSent = snapshotOf(S.draft);
     S.sending = true;
     const draft = S.draft;
+    const workspace = S.workspace;
     S.sendingDraft = draft;
     S.sendStarted = Date.now();
     // A ticking "Waiting… 12 s" so a slow API does not look like a hung app.
@@ -6593,9 +6855,11 @@
       const res = await invoke("send_request", { input: request });
       entry.response = res;
       deliver(res);
+      reportUsage(workspace, draft, request.method, res.status);
     } catch (err) {
       entry.error = asFailure(err);
       deliver({ error: entry.error.message, failure: entry.error });
+      reportUsage(workspace, draft, request.method, 0);
     } finally {
       clearInterval(ticker);
       S.sending = false;
@@ -6604,6 +6868,17 @@
       renderRequestBar();
       renderResponse();
     }
+  }
+
+  // Tells the backend a request was sent, for the admin analytics. Ids, method and status class only:
+  // never the URL, headers or body. Fire and forget: a failure here must never touch sending.
+  function reportUsage(workspace, draft, method, status) {
+    if (!workspace) return;
+    const row = S.requests.find((r) => r.id === draft.id);
+    const body = { method, status: Number.isInteger(status) ? status : 0 };
+    if (row && row.collection) body.collection = row.collection;
+    else body.workspace = workspace.id;
+    api("POST", "/api/usage/send/", body).catch(() => {});
   }
 
   // ---------- Code snippets ----------
@@ -7312,6 +7587,7 @@
         { label: "Console", hint: "Ctrl+Alt+C", disabled: !signedIn, action: () => toggleConsole() },
         { label: "Certificate exceptions…", action: openTlsExceptions },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
+        signedIn && S.me.is_admin ? { label: "Analytics", action: openAnalytics } : null,
         { label: "Check for updates…", action: () => checkForUpdates(true) },
         { label: appVersion ? `Fiberline ${appVersion}` : "Fiberline", disabled: true },
         "-",
@@ -7481,6 +7757,9 @@
     const bulb = $("feedback-btn");
     bulb.classList.toggle("hidden", !S.me);
     bulb.classList.toggle("active", S.page === "feedback" || S.page === "fbticket");
+    const chart = $("analytics-btn");
+    chart.classList.toggle("hidden", !(S.me && S.me.is_admin));
+    chart.classList.toggle("active", S.page === "analytics");
     const button = $("avatar-btn");
     if (!S.me) {
       button.classList.add("hidden");
@@ -7536,6 +7815,7 @@
       item("Switch account…", switchAccount),
       item("Change password…", openChangePassword),
       me.is_admin ? item("Users and roles", openAdminPage) : null,
+      me.is_admin ? item("Analytics", openAnalytics) : null,
       item("Profile", () => {}, { disabled: true, hint: "Soon" }),
       el("div", { class: "menu-sep" }),
       item("Sign out", signOut, { danger: true }),
@@ -7550,6 +7830,8 @@
     $("app-menu-btn").append(icon("menu"));
     $("app-menu-btn").onclick = openAppMenu;
     $("theme-btn").onclick = toggleTheme;
+    $("analytics-btn").append(icon("chart"));
+    $("analytics-btn").onclick = () => run(openAnalytics);
     $("feedback-btn").append(icon("bulb"));
     $("feedback-btn").onclick = () => run(openFeedbackList);
     applyTheme();
@@ -7791,7 +8073,8 @@
     S.me = me;
     // Feedback belongs to the account: never carry one person's tickets over to the next.
     S.fb = null;
-    if (S.page === "feedback" || S.page === "fbticket") S.page = "request";
+    S.an = null;
+    if (S.page === "feedback" || S.page === "fbticket" || S.page === "analytics") S.page = "request";
     localStorage.setItem("fl.lastUser", me.username);
     setWindowTitle(me);
     setBooting(true);

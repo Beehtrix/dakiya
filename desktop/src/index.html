@@ -20,6 +20,7 @@
         <span data-tauri-drag-region>Fiberline</span>
       </div>
       <div class="titlebar-fill" data-tauri-drag-region></div>
+      <button id="analytics-btn" class="titlebar-btn hidden" type="button" aria-label="Analytics" title="Usage analytics (admins)"></button>
       <button id="feedback-btn" class="titlebar-btn hidden" type="button" aria-label="Feedback" title="Send feedback or see your tickets"></button>
       <button id="theme-btn" class="titlebar-btn" type="button" aria-label="Toggle dark mode" title="Toggle dark mode"></button>
       <button id="avatar-btn" class="avatar-btn hidden" type="button" aria-haspopup="menu" aria-label="Account"></button>
@@ -87,6 +88,7 @@
         <section id="wsettings-page" class="env-page admin-page hidden" aria-label="Workspace settings"></section>
         <section id="allws-page" class="env-page admin-page hidden" aria-label="All workspaces"></section>
         <section id="fb-page" class="env-page admin-page hidden" aria-label="Feedback"></section>
+        <section id="analytics-page" class="env-page admin-page analytics-page hidden" aria-label="Analytics"></section>
         <section id="fbticket-page" class="env-page admin-page fb-ticket hidden" aria-label="Feedback ticket"></section>
 
         <!-- Shown instead of the request area while the app is starting, so a reload never flashes an empty shell. -->
