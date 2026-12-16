@@ -3724,11 +3724,12 @@
 
   // ---------- Users and roles (admins only) ----------
 
-  const ROLE_NAMES = { admin: "Admin", editor: "Editor", viewer: "Viewer" };
+  const ROLE_NAMES = { admin: "Admin", editor: "Editor", viewer: "Viewer", beta: "Beta tester" };
   const ROLE_HELP = {
     admin: "Manages users and can see every workspace shared with them.",
     editor: "Creates and edits workspaces, collections and requests.",
     viewer: "Reads what is shared with them; cannot edit.",
+    beta: "Outside tester. Works only in workspaces of their own; never sees company workspaces or people.",
   };
   const AUDIT_TEXT = {
     "user.create": "created user",
@@ -4130,7 +4131,7 @@
       el(
         "p",
         { class: "muted" },
-        "First row names the columns: email (required), name, username, role. A blank name or username comes from the email; a blank role is Viewer. Roles: admin, editor, viewer.",
+        "First row names the columns: email (required), name, username, role. A blank name or username comes from the email; a blank role is Viewer. Roles: admin, editor, viewer, beta.",
       ),
       el("div", { class: "row-actions" }, choose, fileName, file),
       text,
@@ -7747,6 +7748,7 @@
 
   function roleLabel(me) {
     const groups = me.groups || [];
+    if (me.is_beta) return "Beta tester";
     if (me.is_admin) return "Admin";
     if (groups.includes("fiberline-editors")) return "Editor";
     if (groups.includes("fiberline-viewers")) return "Viewer";
