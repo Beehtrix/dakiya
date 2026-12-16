@@ -1087,6 +1087,8 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .request-panel.tall .tab-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .request-panel.tall .body-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .request-panel.tall .body-panel > .select { align-self: flex-start; }
+.body-bar { display: flex; gap: 8px; align-items: center; }
+.request-panel.tall .body-panel > .body-bar { align-self: flex-start; }
 .request-panel.tall .code-editor { flex: 1; min-height: 0; }
 .request-panel.tall .code-area { flex: 1; height: auto; resize: none; min-height: 60px; }
 
@@ -1225,6 +1227,7 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .code-layer.rich .syn-num { color: var(--syn-num); }
 .code-layer.rich .syn-lit { color: var(--syn-lit); }
 .code-layer.rich .syn-punc { color: var(--text-muted); }
+.code-layer.rich .syn-com { color: var(--text-muted); font-style: italic; }
 .code-layer.rich .var-tok.known { color: var(--var-known); }
 .code-layer.rich .var-tok.unknown { color: var(--danger); text-decoration: underline wavy color-mix(in srgb, var(--danger) 70%, transparent); text-underline-offset: 3px; }
 .code-tools { position: absolute; top: 4px; right: 18px; z-index: 2; display: flex; align-items: center; gap: 2px; }
@@ -1838,3 +1841,14 @@ body.resizing-y, body.resizing-y * { cursor: ns-resize !important; }
 .app.booting .skel-request { display: flex; }
 .app.booting .req-tab.active { color: var(--text-muted); }
 .app.booting #env-select, .app.booting #vars-btn { visibility: hidden; }
+
+/* Visualize tab */
+.visualize { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; gap: 6px; }
+.visualize .placeholder { margin: 12px 0; }
+.visual-note { font-size: 12px; color: var(--text-muted); }
+.visual-frame { flex: 1; min-height: 240px; width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.visual-frame.html { background: #fff; }
+.visualize-image { align-items: flex-start; overflow: auto; }
+.visualize-image img { max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; background: repeating-conic-gradient(var(--bg-subtle) 0% 25%, var(--bg) 0% 50%) 50% / 16px 16px; }
+.binary-note { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; padding: 8px 0; }
+.binary-note p { margin: 0; }

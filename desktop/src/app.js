@@ -13,7 +13,7 @@
   const ROLES = ["viewer", "editor", "admin"];
   const EDIT_ROLES = ["editor", "admin"];
   const REQUEST_TABS = ["Params", "Headers", "Body", "Auth"];
-  const RESPONSE_TABS = ["Body", "Headers"];
+  const RESPONSE_TABS = ["Body", "Visualize", "Headers"];
   const MASK = "********";
 
   const S = {
@@ -2949,7 +2949,7 @@
   const WRAP_PAIRS = { '"': '"', "'": "'", "(": ")", "[": "]", "{": "}", "`": "`" };
   let lineClip = null; // the last whole line copied or cut, pasted back as a line
 
-  function createCodeEditor({ value, readOnly, onChange = () => {}, placeholder = "", label = "Request body", vars = true, lint = false }) {
+  function createCodeEditor({ value, readOnly, onChange = () => {}, placeholder = "", label = "Request body", vars = true, lint = false, mode = () => "json" }) {
     const textarea = el("textarea", {
       class: "code-text",
       spellcheck: false,
@@ -2992,7 +2992,7 @@
             title: "Format the JSON body",
             onclick: () => {
               try {
-                const pretty = beautifyJson(textarea.value);
+                const pretty = mode() === "xml" ? window.FiberlineXml.beautifyXml(textarea.value) : beautifyJson(textarea.value);
                 if (pretty !== textarea.value) replaceRange(textarea, 0, textarea.value.length, pretty);
               } catch (err) {
                 toast(`Cannot beautify: ${errText(err)}`, "error");
@@ -3057,7 +3057,13 @@
       wrapBtn.title = rich ? "Word wrap" : "Too large to wrap";
       applyWrap();
 
-      const syn = rich ? syntaxRanges(text) : [];
+      const kind = mode();
+      const markup = kind === "xml" || kind === "html";
+      const syn = rich ? (markup ? window.FiberlineXml.xmlRanges(text) : syntaxRanges(text)) : [];
+      if (beautify) {
+        beautify.classList.toggle("hidden", kind === "html");
+        beautify.title = kind === "xml" ? "Format the XML body" : "Format the JSON body";
+      }
       drawLint(text);
       const errs = lintErr ? [{ start: lintErr.start, end: lintErr.end }] : [];
       const varList = vars && text.length <= 1000000 ? varRanges(text, varLookup(), 5000) : [];
@@ -3103,7 +3109,9 @@
       // A body sent as JSON (lint() says so) is always checked; others when they start with { or [.
       if (lint && !readOnly && text.length <= RICH_LIMIT) {
         try {
-          lintErr = window.FiberlineEditing.jsonLint(text, { always: lint() });
+          const kind = mode();
+          // XML is always checked; HTML is not (it is allowed to be loose); JSON as described above.
+          lintErr = kind === "xml" ? window.FiberlineXml.xmlLint(text) : kind === "html" ? null : window.FiberlineEditing.jsonLint(text, { always: lint() });
         } catch {
           lintErr = null;
         }
@@ -5931,11 +5939,28 @@
     );
 
     let editor;
+    let formatSelect = null;
     if (d.bodyType === "raw") {
+      formatSelect = el(
+        "select",
+        {
+          class: "select",
+          "aria-label": "Raw body format",
+          title: "Sets the Content-Type header",
+          disabled: ro,
+          onchange: (e) => {
+            setRawFormat(d, e.target.value);
+            renderRequestPanel();
+            changed();
+          },
+        },
+        Object.entries(RAW_FORMATS).map(([value, [label]]) => el("option", { value, selected: value === rawFormat(d) }, label)),
+      );
       editor = createCodeEditor({
         value: d.bodyRaw,
         readOnly: ro,
-        placeholder: '{ "key": "value" }',
+        placeholder: rawFormat(d) === "xml" ? '<?xml version="1.0"?>\n<root>\n  <item>value</item>\n</root>' : '{ "key": "value" }',
+        mode: () => rawFormat(d),
         // Checked as JSON when the Content-Type is JSON or not set (JSON is the default).
         lint: () => {
           const type = d.headers.filter((h) => h.enabled !== false && (h.key || "").trim().toLowerCase() === "content-type").pop();
@@ -5964,7 +5989,37 @@
     } else {
       editor = el("p", { class: "muted" }, "This request has no body.");
     }
-    return el("div", { class: "body-panel" }, select, editor);
+    return el("div", { class: "body-panel" }, formatSelect ? el("div", { class: "body-bar" }, select, formatSelect) : select, editor);
+  }
+
+  // Raw bodies: the format is the Content-Type header, so there is nothing new to store.
+  const RAW_FORMATS = {
+    json: ["JSON", "application/json"],
+    xml: ["XML", "application/xml"],
+    html: ["HTML", "text/html"],
+    text: ["Text", "text/plain"],
+  };
+
+  function contentTypeRow(d) {
+    return d.headers.filter((h) => (h.key || "").trim().toLowerCase() === "content-type" && h.enabled !== false).pop();
+  }
+
+  // No Content-Type means JSON, as when sending.
+  function rawFormat(d) {
+    const row = contentTypeRow(d);
+    if (!row) return "json";
+    const v = row.value || "";
+    if (window.FiberlineSnippets.isJsonType(v)) return "json";
+    if (window.FiberlineXml.isXmlType(v)) return "xml";
+    if (/^\s*(text\/html|application\/xhtml)/i.test(v)) return "html";
+    return "text";
+  }
+
+  function setRawFormat(d, format) {
+    const value = RAW_FORMATS[format][1];
+    const row = contentTypeRow(d);
+    if (row) row.value = value;
+    else d.headers.push({ key: "Content-Type", value, enabled: true });
   }
 
   function authPanel() {
@@ -6017,12 +6072,15 @@
   }
 
   function renderResponse() {
+    const shown = S.savedView ? S.savedView.response : S.response;
+    const tabNames = RESPONSE_TABS.filter((t) => t !== "Visualize" || (shown && !shown.error && canVisualize(shown)));
+    const tab = tabNames.includes(S.resTab) ? S.resTab : "Body";
     $("response-tabs").replaceChildren(
-      ...RESPONSE_TABS.map((t) =>
+      ...tabNames.map((t) =>
         el(
           "button",
           {
-            class: "tab" + (t === S.resTab ? " active" : ""),
+            class: "tab" + (t === tab ? " active" : ""),
             type: "button",
             role: "tab",
             onclick: () => {
@@ -6093,19 +6151,20 @@
         ? el("span", { class: "tls-off", title: "Certificate errors are ignored for this host. Menu: Certificate exceptions." }, "Certificate not checked")
         : null,
     ].filter(Boolean));
-    const copyLabel = S.resTab === "Headers" ? "Copy headers" : "Copy response body";
+    const copyLabel = tab === "Headers" ? "Copy headers" : "Copy response body";
     const copyBtn = el("button", { class: "icon-btn copy-btn", type: "button", title: copyLabel, "aria-label": copyLabel }, icon("copy"));
     copyBtn.addEventListener("click", () =>
       run(async () => {
-        const text = S.resTab === "Headers" ? r.headers.map((h) => `${h.key}: ${h.value}`).join("\n") : r.body.length > RESPONSE_VIEW_LIMIT ? r.body : responseText(r);
+        const text = tab === "Headers" ? r.headers.map((h) => `${h.key}: ${h.value}`).join("\n") : r.body.length > RESPONSE_VIEW_LIMIT ? r.body : responseText(r);
         await copyText(text);
         copyBtn.replaceChildren(icon("check"));
         setTimeout(() => copyBtn.replaceChildren(icon("copy")), 1200);
-        toast(S.resTab === "Headers" ? "Headers copied" : "Response copied", "ok");
+        toast(tab === "Headers" ? "Headers copied" : "Response copied", "ok");
       }),
     );
-    meta.append(copyBtn);
-    if (canSave) {
+    // A binary response has no text to copy.
+    if (!(r.binary && tab !== "Headers")) meta.append(copyBtn);
+    if (canSave && !r.binary) {
       const tooBig = r.body.length > SAVE_RESPONSE_LIMIT;
       meta.append(
         el(
@@ -6122,8 +6181,10 @@
       );
     }
 
-    body.classList.toggle("code-host", S.resTab !== "Headers" && !!r.body);
-    if (S.resTab === "Headers") {
+    body.classList.toggle("code-host", tab === "Body" && !!r.body);
+    if (tab === "Visualize") {
+      body.replaceChildren(visualizeView(r));
+    } else if (tab === "Headers") {
       body.replaceChildren(
         el(
           "table",
@@ -6131,12 +6192,21 @@
           r.headers.map((h) => el("tr", {}, el("th", {}, h.key), el("td", {}, h.value))),
         ),
       );
+    } else if (r.binary) {
+      body.replaceChildren(binaryNote(r));
     } else if (!r.body) {
       body.replaceChildren(el("p", { class: "placeholder" }, "(empty body)"));
     } else {
       // Kept while the same response is shown, so scroll, caret and search survive re-renders.
       if (!responseView || responseView.r !== r) {
-        const editor = createCodeEditor({ value: responseText(r), readOnly: true, label: "Response body", vars: false });
+        const kind = responseKind(r);
+        const editor = createCodeEditor({
+          value: responseText(r),
+          readOnly: true,
+          label: "Response body",
+          vars: false,
+          mode: () => (kind === "xml" || kind === "svg" ? "xml" : kind === "html" ? "html" : "json"),
+        });
         const node =
           r.body.length > RESPONSE_VIEW_LIMIT
             ? el(
@@ -6172,7 +6242,7 @@
         r.prettyBody = r.body.slice(0, RESPONSE_VIEW_LIMIT);
       } else {
         try {
-          r.prettyBody = beautifyJson(r.body);
+          r.prettyBody = responseKind(r) === "xml" || responseKind(r) === "svg" ? window.FiberlineXml.beautifyXml(r.body) : beautifyJson(r.body);
         } catch {
           r.prettyBody = r.body;
         }
@@ -6181,7 +6251,103 @@
     return r.prettyBody;
   }
 
+  // What kind of response this is: json, xml, svg, html, pdf, image, binary or text. Decided from
+  // the Content-Type, or from the first characters when the server does not say.
+  function responseType(r) {
+    const h = (r.headers || []).find((x) => x.key.toLowerCase() === "content-type");
+    return ((h && h.value) || "").split(";")[0].trim().toLowerCase();
+  }
+
+  function responseKind(r) {
+    if (r.kind) return r.kind;
+    const type = responseType(r);
+    let kind = "text";
+    if (r.binary) kind = type === "application/pdf" ? "pdf" : type.startsWith("image/") ? "image" : "binary";
+    else if (/json/.test(type)) kind = "json";
+    else if (type === "image/svg+xml") kind = "svg";
+    else if (window.FiberlineXml.isXmlType(type)) kind = "xml";
+    else if (type === "text/html" || type === "application/xhtml+xml") kind = "html";
+    else if (!type || type === "text/plain") {
+      const head = String(r.body || "").slice(0, 300).trimStart();
+      if (/^<\?xml\b/i.test(head)) kind = "xml";
+      else if (/^<!doctype html|^<html[\s>]/i.test(head)) kind = "html";
+    }
+    r.kind = kind;
+    return kind;
+  }
+
+  const canVisualize = (r) => ["html", "svg", "pdf", "image"].includes(responseKind(r));
+
+  const BINARY_EXT = { "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/bmp": "bmp", "image/avif": "avif", "image/x-icon": "ico", "image/vnd.microsoft.icon": "ico" };
+
+  function binaryNote(r) {
+    const type = responseType(r) || "unknown type";
+    const kept = !!r.bodyBase64;
+    return el(
+      "div",
+      { class: "binary-note" },
+      el("p", {}, `Binary response (${type}, ${formatBytes(r.sizeBytes)}).`),
+      kept
+        ? el("p", { class: "muted" }, canVisualize(r) ? "Open the Visualize tab to see it, or save it to a file." : "It cannot be shown as text. Save it to a file.")
+        : el("p", { class: "muted" }, `Over ${formatBytes(25 * 1024 * 1024)}: Fiberline does not keep binary responses this large.`),
+      kept ? el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(() => saveResponseToFile(r)) }, "Save to file…") : null,
+    );
+  }
+
+  // Blob URLs are used only when the app is opened in a plain browser (tests); in the desktop app
+  // the page comes from the flpreview protocol, which carries its own security policy.
+  async function previewUrl(r) {
+    if (r.previewUrl) return r.previewUrl;
+    const type = responseType(r) || (responseKind(r) === "html" ? "text/html" : "");
+    if (window.__TAURI__) {
+      r.previewUrl = await invoke("preview_store", {
+        body: r.binary ? null : r.body,
+        bodyBase64: r.binary ? r.bodyBase64 || null : null,
+        contentType: type,
+        baseUrl: (r.finalUrl || "").trim(),
+      });
+    } else {
+      const bytes = r.binary ? Uint8Array.from(atob(r.bodyBase64 || ""), (c) => c.charCodeAt(0)) : new TextEncoder().encode(r.body);
+      r.previewUrl = URL.createObjectURL(new Blob([bytes], { type }));
+    }
+    return r.previewUrl;
+  }
+
+  // The Visualize tab. HTML runs in a frame with no scripts and no forms; images load as pictures
+  // (scripts inside an SVG do not run); a PDF opens in the system's PDF viewer. Kept per response so
+  // a re-draw does not reload it.
+  const visuals = new WeakMap(); // response -> its Visualize node
+  function visualizeView(r) {
+    if (visuals.has(r)) return visuals.get(r);
+    const kind = responseKind(r);
+    const holder = el("div", { class: "visualize" }, el("p", { class: "placeholder" }, "Loading preview…"));
+    visuals.set(r, holder);
+    if (r.binary && !r.bodyBase64) {
+      holder.replaceChildren(binaryNote(r));
+      return holder;
+    }
+    previewUrl(r).then(
+      (url) => {
+        if (kind === "image" || kind === "svg") {
+          holder.classList.add("visualize-image");
+          holder.replaceChildren(el("img", { src: url, alt: "Response image" }));
+        } else if (kind === "pdf") {
+          holder.replaceChildren(el("iframe", { class: "visual-frame", src: url, title: "PDF response" }));
+        } else {
+          holder.replaceChildren(
+            el("div", { class: "visual-note" }, "Shown without scripts. Links, forms and scripts do not work here."),
+            el("iframe", { class: "visual-frame html", src: url, title: "HTML response", sandbox: "", referrerpolicy: "no-referrer" }),
+          );
+        }
+      },
+      (err) => holder.replaceChildren(el("p", { class: "placeholder" }, `Could not show the preview: ${errText(err)}`)),
+    );
+    return holder;
+  }
+
   function responseFileExt(r) {
+    if (r.binary) return BINARY_EXT[responseType(r)] || "bin";
+    if (responseKind(r) === "svg") return "svg";
     const type = ((r.headers || []).find((h) => h.key.toLowerCase() === "content-type") || {}).value || "";
     if (/json/i.test(type)) return "json";
     if (/xml/i.test(type)) return "xml";
@@ -6193,7 +6359,10 @@
   async function saveResponseToFile(r) {
     const ext = responseFileExt(r);
     const name = `${(S.draft && S.draft.name.trim()) || "response"}.${ext}`;
-    if (await invoke("save_text_file", { name, contents: r.body, ext })) toast("Response saved", "ok");
+    const saved = r.binary
+      ? await invoke("save_binary_file", { name, base64: r.bodyBase64, ext })
+      : await invoke("save_text_file", { name, contents: r.body, ext });
+    if (saved) toast("Response saved", "ok");
   }
 
   async function copyText(text) {
@@ -6405,12 +6574,16 @@
     const ticker = setInterval(() => S.draft === draft && renderResponse(), 1000);
     // The person may switch tabs while waiting: the response goes to the tab that sent it.
     const deliver = (res) => {
-      if (S.draft === draft) S.response = res;
-      else {
+      // A picture or PDF has no text, so it opens on Visualize.
+      const first = !res.error && res.binary && canVisualize(res) ? "Visualize" : "Body";
+      if (S.draft === draft) {
+        S.response = res;
+        if (first === "Visualize") S.resTab = first;
+      } else {
         const tab = S.tabs.find((t) => t.state && t.state.draft === draft);
         if (tab) {
           tab.state.response = res;
-          tab.state.resTab = "Body";
+          tab.state.resTab = first;
         }
       }
     };

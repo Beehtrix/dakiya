@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::cookie::{CookieStore, Jar};
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,22 @@ const SEND_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// ...and after that the request runs as long as it needs (slow APIs, long downloads), unless the
 /// server sends nothing at all for this long. The user can also press Cancel.
 const SEND_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Binary responses up to this size are passed to the UI (as base64) for preview and saving.
+const MAX_BINARY_VIEW_BYTES: usize = 25 * 1024 * 1024;
+
+/// True when the body must not be turned into text: images (SVG is text and stays text), PDF, audio,
+/// video, or bytes that are not valid UTF-8.
+fn is_binary_body(content_type: &str, bytes: &[u8]) -> bool {
+    let kind = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if kind.starts_with("image/") && !kind.starts_with("image/svg") {
+        return true;
+    }
+    if kind == "application/pdf" || kind.starts_with("audio/") || kind.starts_with("video/") {
+        return true;
+    }
+    std::str::from_utf8(bytes).is_err()
+}
 
 // ---------- Shared types ----------
 
@@ -49,6 +66,123 @@ struct AppState {
     send_cancel: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// An update found by `check_update`, kept until `install_update` installs it.
     pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
+    /// Responses shown in the Visualize tab, served by the `flpreview` protocol.
+    previews: Mutex<PreviewStore>,
+}
+
+// ---------- Response preview (Visualize tab) ----------
+//
+// A response page must not run inside the app's own security context: the app's CSP would break
+// its styles, and its scripts must never run. So the page is stored here and loaded in an iframe
+// from its own address (flpreview), which carries its own CSP: no scripts, no forms.
+
+/// Previews kept in memory; the oldest goes first.
+const MAX_PREVIEWS: usize = 6;
+
+struct Preview {
+    id: u64,
+    bytes: Vec<u8>,
+    mime: &'static str,
+    html: bool,
+}
+
+#[derive(Default)]
+struct PreviewStore {
+    next: u64,
+    items: Vec<Preview>,
+}
+
+/// The only types the preview serves, and what they are served as.
+fn preview_mime(content_type: &str) -> Option<&'static str> {
+    let kind = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    Some(match kind.as_str() {
+        "text/html" | "application/xhtml+xml" => "text/html; charset=utf-8",
+        "application/pdf" => "application/pdf",
+        "image/png" => "image/png",
+        "image/jpeg" | "image/jpg" => "image/jpeg",
+        "image/gif" => "image/gif",
+        "image/webp" => "image/webp",
+        "image/bmp" => "image/bmp",
+        "image/avif" => "image/avif",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "image/x-icon",
+        "image/svg+xml" => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+/// Adds <base href> so relative links and images in the page load from the address it came from.
+fn with_base(html: &str, base: &str) -> String {
+    let safe = base.starts_with("http://") || base.starts_with("https://");
+    if !safe || html.to_ascii_lowercase().contains("<base ") {
+        return html.to_string();
+    }
+    let tag = format!("<base href=\"{}\">", base.replace('"', "%22").replace('<', "%3C").replace('>', "%3E"));
+    let lower = html.to_ascii_lowercase();
+    if let Some(head) = lower.find("<head") {
+        if let Some(end) = lower[head..].find('>') {
+            let at = head + end + 1;
+            return format!("{}{}{}", &html[..at], tag, &html[at..]);
+        }
+    }
+    format!("{tag}{html}")
+}
+
+/// Keeps a response for the Visualize tab and returns the address to load it from.
+#[tauri::command]
+fn preview_store(
+    state: State<'_, AppState>,
+    body: Option<String>,
+    body_base64: Option<String>,
+    content_type: String,
+    base_url: String,
+) -> Result<String, String> {
+    let mime = preview_mime(&content_type).ok_or("This type cannot be previewed.")?;
+    let html = mime.starts_with("text/html");
+    let bytes = match (body_base64, body) {
+        (Some(b64), _) => BASE64.decode(b64.as_bytes()).map_err(|_| "The data could not be read.".to_string())?,
+        (None, Some(text)) if html => with_base(&text, &base_url).into_bytes(),
+        (None, Some(text)) => text.into_bytes(),
+        _ => return Err("There is nothing to preview.".into()),
+    };
+    let mut store = state.previews.lock().map_err(|_| "Preview store is busy.".to_string())?;
+    store.next += 1;
+    let id = store.next;
+    store.items.push(Preview { id, bytes, mime, html });
+    while store.items.len() > MAX_PREVIEWS {
+        store.items.remove(0);
+    }
+    Ok(format!("http://flpreview.localhost/{id}"))
+}
+
+fn preview_response(app: &tauri::AppHandle, uri_path: &str) -> tauri::http::Response<Vec<u8>> {
+    let id: Option<u64> = uri_path.trim_matches('/').parse().ok();
+    let state = app.state::<AppState>();
+    let found = id.and_then(|id| {
+        let store = state.previews.lock().ok()?;
+        store.items.iter().find(|p| p.id == id).map(|p| (p.bytes.clone(), p.mime, p.html))
+    });
+    let Some((bytes, mime, html)) = found else {
+        return tauri::http::Response::builder().status(404).body(Vec::new()).expect("response");
+    };
+    // No scripts, no forms, no plugins. Images, styles and fonts may load from anywhere, as in a browser.
+    // A PDF gets none: the browser's PDF viewer does not work inside a sandboxed document. Its own
+    // scripts run in the viewer, which is isolated, and this address has no access to the app.
+    let csp = if html {
+        "default-src 'none'; style-src * 'unsafe-inline'; img-src * data: blob:; font-src * data:; media-src * data:; base-uri *; form-action 'none'; sandbox"
+    } else if mime == "application/pdf" {
+        ""
+    } else {
+        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
+    };
+    let mut builder = tauri::http::Response::builder().status(200).header("Content-Type", mime);
+    if !csp.is_empty() {
+        builder = builder.header("Content-Security-Policy", csp);
+    }
+    builder
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Cache-Control", "no-store")
+        .body(bytes)
+        .expect("response")
 }
 
 #[derive(Clone)]
@@ -591,7 +725,12 @@ struct SendResponse {
     status: u16,
     status_text: String,
     headers: Vec<KeyValue>,
+    /// The body as text. Empty when the response is binary (see `body_base64`).
     body: String,
+    /// Binary body (image, PDF, other non-text) as base64, for preview and saving. None for text,
+    /// and for binary responses over `MAX_BINARY_VIEW_BYTES`.
+    body_base64: Option<String>,
+    binary: bool,
     duration_ms: u64,
     size_bytes: usize,
     sent: SentRequest,
@@ -854,11 +993,26 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
     let (status, headers, final_url, http_version, remote_addr, bytes) =
         result.map_err(|e| failure_from(&e, &sent, &redirects, started))?;
 
+    let content_type = headers
+        .iter()
+        .find(|h| h.key.eq_ignore_ascii_case("content-type"))
+        .map(|h| h.value.as_str())
+        .unwrap_or("");
+    let binary = is_binary_body(content_type, &bytes);
+    let (body, body_base64) = if binary {
+        let encoded = (bytes.len() <= MAX_BINARY_VIEW_BYTES).then(|| BASE64.encode(&bytes));
+        (String::new(), encoded)
+    } else {
+        (String::from_utf8_lossy(&bytes).into_owned(), None)
+    };
+
     Ok(SendResponse {
         status: status.as_u16(),
         status_text: status.canonical_reason().unwrap_or("").to_string(),
         headers,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
+        body,
+        body_base64,
+        binary,
         duration_ms: started.elapsed().as_millis() as u64,
         size_bytes: bytes.len(),
         sent,
@@ -973,6 +1127,28 @@ async fn save_text_file(
     let Some(chosen) = chosen else { return Ok(false) };
     let path = chosen.into_path().map_err(|e| e.to_string())?;
     std::fs::write(&path, contents).map_err(|e| format!("Could not save the file: {e}"))?;
+    Ok(true)
+}
+
+/// Saves a binary response body (base64 from the UI) where the user chooses.
+#[tauri::command]
+async fn save_binary_file(app: tauri::AppHandle, name: String, base64: String, ext: String) -> Result<bool, String> {
+    let bytes = BASE64.decode(base64.as_bytes()).map_err(|_| "The data could not be read.".to_string())?;
+    let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+    let ext = if ext.is_empty() { "bin".to_string() } else { ext };
+    let name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
+        .take(80)
+        .collect();
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_file_name(&name).add_filter(ext.to_uppercase(), &[ext.as_str()]).blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(chosen) = chosen else { return Ok(false) };
+    let path = chosen.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| format!("Could not save the file: {e}"))?;
     Ok(true)
 }
 
@@ -1123,12 +1299,14 @@ fn main() {
         data_dir: Mutex::new(None),
         send_cancel: Mutex::new(None),
         pending_update: Mutex::new(None),
+        previews: Mutex::new(PreviewStore::default()),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
+        .register_uri_scheme_protocol("flpreview", |ctx, request| preview_response(ctx.app_handle(), request.uri().path()))
         .setup(|app| {
             if let Ok(dir) = app.path().app_local_data_dir() {
                 let instance = claim_slot(&dir);
@@ -1152,11 +1330,41 @@ fn main() {
             cancel_request,
             pick_file,
             save_text_file,
+            save_binary_file,
+            preview_store,
             check_update,
             install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Fiberline");
+}
+
+#[cfg(test)]
+mod binary_body_tests {
+    use super::{is_binary_body, preview_mime, with_base};
+
+    #[test]
+    fn preview_types_and_base() {
+        assert_eq!(preview_mime("text/html; charset=utf-8"), Some("text/html; charset=utf-8"));
+        assert_eq!(preview_mime("IMAGE/PNG"), Some("image/png"));
+        assert_eq!(preview_mime("application/javascript"), None);
+        assert_eq!(preview_mime("text/xml"), None);
+        let page = with_base("<html><HEAD><title>x</title></HEAD></html>", "https://a.test/p/");
+        assert!(page.contains("<HEAD><base href=\"https://a.test/p/\"><title>"));
+        assert_eq!(with_base("<p>hi</p>", "https://a.test/"), "<base href=\"https://a.test/\"><p>hi</p>");
+        assert_eq!(with_base("<p>hi</p>", "file:///c:/x"), "<p>hi</p>");
+        assert_eq!(with_base("<base href=\"/z/\"><p/>", "https://a.test/"), "<base href=\"/z/\"><p/>");
+    }
+
+    #[test]
+    fn detects_binary() {
+        assert!(is_binary_body("image/png", b"\x89PNG"));
+        assert!(is_binary_body("application/pdf; charset=binary", b"%PDF-1.7"));
+        assert!(is_binary_body("application/octet-stream", &[0xff, 0xfe, 0x00]));
+        assert!(!is_binary_body("image/svg+xml", b"<svg/>"));
+        assert!(!is_binary_body("application/json", b"{}"));
+        assert!(!is_binary_body("text/html; charset=utf-8", "<p>नमस्ते</p>".as_bytes()));
+    }
 }
 
 #[cfg(test)]

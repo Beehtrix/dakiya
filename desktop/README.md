@@ -14,7 +14,8 @@ The MVP is built: sign-in through Authelia, workspaces, collections and folders,
 ```
 src/                 Frontend: plain HTML, CSS and JS (no bundler)
   snippets.js        Code snippet generators (pure functions, tested in Node)
-tests/               `node tests/snippets.test.js`
+  xml.js             XML colouring, checker and Beautify (pure functions, tested in Node)
+tests/               `node tests/snippets.test.js`, `node tests/xml.test.js`
 src-tauri/           Rust backend (Tauri v2)
   src/main.rs        Commands, including send_request
   tauri.conf.json    App config, window, CSP, bundle
