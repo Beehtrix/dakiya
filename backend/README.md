@@ -60,3 +60,7 @@ The container runs migrations, then starts gunicorn on port 8000. It runs as a n
 - Read Authelia's `Remote-User` and `Remote-Groups` headers and map them to users and global roles.
 - Encrypt secret variables and auth credentials at rest (`Variable.is_secret`, `ApiRequest.auth_config`).
 - REST API endpoints (Django REST Framework planned) for workspaces, collections, requests, environments and sharing.
+
+## Usage analytics
+
+`analytics/` powers the admin dashboard (`GET /api/analytics/`, admins only). The app reports each sent request to `POST /api/usage/send/` (ids, method, status class; no URLs or bodies). `manage.py rollup_usage` summarises events into `HourlyUsage` and is run hourly by the `scheduler` service in `fiberline-iac`. Raw events are kept 90 days. Tests: `python manage.py test analytics`.

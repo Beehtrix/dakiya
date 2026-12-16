@@ -13,6 +13,8 @@ from datetime import timedelta
 
 from django.utils import timezone
 
+from analytics.usage import hour_of, record_active
+
 from . import permissions
 from .models import WorkspaceMember, WorkspacePresence
 
@@ -23,7 +25,11 @@ PRUNE_AFTER = timedelta(days=1)
 
 def beat(user, workspace):
     now = timezone.now()
+    previous = WorkspacePresence.objects.filter(workspace=workspace, user=user).values_list("seen_at", flat=True).first()
     WorkspacePresence.objects.update_or_create(workspace=workspace, user=user, defaults={"seen_at": now})
+    # One "active" event for analytics when someone arrives, comes back, or the hour changes.
+    if previous is None or now - previous > PRESENCE_TTL or hour_of(previous) != hour_of(now):
+        record_active(user, workspace.id)
     WorkspacePresence.objects.filter(seen_at__lt=now - PRUNE_AFTER).delete()
 
 
