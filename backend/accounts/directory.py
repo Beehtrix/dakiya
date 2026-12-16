@@ -2,7 +2,7 @@
 
 Users are inetOrgPerson entries in ou=users. A user's role is kept in two places on purpose:
 
-- ``employeeType`` holds the role (admin, editor or viewer), also while the user is disabled;
+- ``employeeType`` holds the role (admin, editor, viewer or beta), also while the user is disabled;
 - membership of the matching ``fiberline-<role>s`` group is what lets the user in, because
   Authelia's access rules require one of these groups. A disabled user is in no role group.
 
@@ -25,8 +25,13 @@ from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import escape_rdn
 from ldap3.utils.hashed import hashed
 
-ROLES = ("admin", "editor", "viewer")
-ROLE_GROUPS = {"admin": "fiberline-admins", "editor": "fiberline-editors", "viewer": "fiberline-viewers"}
+ROLES = ("admin", "editor", "viewer", "beta")
+ROLE_GROUPS = {
+    "admin": "fiberline-admins",
+    "editor": "fiberline-editors",
+    "viewer": "fiberline-viewers",
+    "beta": "fiberline-beta-testers",
+}
 TIMEOUT_SECONDS = 10
 
 

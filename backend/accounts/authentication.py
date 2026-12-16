@@ -5,6 +5,7 @@ from django.utils import timezone
 from rest_framework import authentication, exceptions
 
 ADMIN_GROUP = "fiberline-admins"
+BETA_GROUP = "fiberline-beta-testers"
 # "Last seen" is written at most this often, so reads do not turn into writes.
 LAST_SEEN_STEP = timedelta(minutes=5)
 # All a user with a temporary password may call until they choose their own.
@@ -42,10 +43,16 @@ class AutheliaHeaderAuthentication(authentication.BaseAuthentication):
             # Display name from the directory, shown to others (for example in presence).
             user.first_name = name
             changed.append("first_name")
-        is_admin = ADMIN_GROUP in groups
+        # The beta group wins over every other group: a tester who is also put in a company group
+        # by mistake still sees nothing of the company.
+        is_beta = BETA_GROUP in groups
+        is_admin = ADMIN_GROUP in groups and not is_beta
         if user.is_staff != is_admin:
             user.is_staff = is_admin
             changed.append("is_staff")
+        if user.is_beta != is_beta:
+            user.is_beta = is_beta
+            changed.append("is_beta")
         now = timezone.now()
         if user.last_seen_at is None or now - user.last_seen_at > LAST_SEEN_STEP:
             user.last_seen_at = now
@@ -58,7 +65,7 @@ class AutheliaHeaderAuthentication(authentication.BaseAuthentication):
                 "Choose your own password before going on.", code="password_change_required"
             )
 
-        user.directory_groups = groups
+        user.directory_groups = [BETA_GROUP] if is_beta else groups
         return (user, None)
 
     def authenticate_header(self, request):

@@ -35,11 +35,18 @@ class ShareInput(serializers.Serializer):
     role = serializers.ChoiceField(choices=[*Role.values, REMOVE])
 
 
-def _resolve_users(usernames):
-    """Active local users, plus directory users who have not signed in yet (created here)."""
+def _resolve_users(usernames, actor):
+    """Active local users, plus directory users who have not signed in yet (created here).
+    A beta tester can name only other beta testers; anyone else counts as unknown, so the
+    answer never confirms that a company username exists."""
     names = sorted(set(u.strip() for u in usernames if u.strip()))
     found = {u.username: u for u in User.objects.filter(username__in=names, is_active=True)}
     missing = [n for n in names if n not in found]
+    if actor.is_beta:
+        unknown = missing + [n for n, u in found.items() if not u.is_beta]
+        if unknown:
+            raise ValidationError({"usernames": [f"Unknown or disabled users: {', '.join(sorted(unknown))}."]})
+        return [found[n] for n in names]
     if missing:
         known = {u.username for u in call_directory(get_directory().list_users) if u.active}
         unknown = [n for n in missing if n not in known]
@@ -68,7 +75,7 @@ def apply_share(request, *, member_model, parent_field, parent, actor_role, labe
     data = ShareInput(data=request.data)
     data.is_valid(raise_exception=True)
     wanted = data.validated_data["role"]
-    users = _resolve_users(data.validated_data["usernames"])
+    users = _resolve_users(data.validated_data["usernames"], request.user)
 
     with transaction.atomic():
         existing = {

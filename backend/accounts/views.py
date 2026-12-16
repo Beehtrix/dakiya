@@ -22,6 +22,7 @@ def me(request):
             "display_name": request.headers.get("Remote-Name", "").strip() or user.username,
             "groups": groups,
             "is_admin": ADMIN_GROUP in groups,
+            "is_beta": user.is_beta,
             "must_change_password": user.must_change_password,
         }
     )
@@ -32,7 +33,13 @@ log = logging.getLogger(__name__)
 
 @api_view(["GET"])
 def people(request):
-    """Everyone in the organisation who can sign in, for the Share dialog. Names only."""
+    """Everyone in the organisation who can sign in, for the Share dialog. Names only.
+    Beta testers get only other beta testers, never the company's people."""
+    if request.user.is_beta:
+        testers = get_user_model().objects.filter(is_active=True, is_beta=True).order_by("username")
+        return Response(
+            [{"username": u.username, "display_name": u.get_full_name() or u.first_name or u.username} for u in testers]
+        )
     try:
         users = [
             {"username": u.username, "display_name": u.display_name}

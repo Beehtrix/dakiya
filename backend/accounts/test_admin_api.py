@@ -223,4 +223,4 @@ class AdminApiTests(APITestCase):
 
 class RolesConstantTests(APITestCase):
     def test_roles(self):
-        self.assertEqual(ROLES, ("admin", "editor", "viewer"))
+        self.assertEqual(ROLES, ("admin", "editor", "viewer", "beta"))

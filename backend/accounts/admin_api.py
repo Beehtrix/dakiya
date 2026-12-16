@@ -23,7 +23,7 @@ from rest_framework.views import APIView
 
 from workspaces.models import CollectionMember, Role, WorkspaceMember
 
-from .authentication import ADMIN_GROUP
+from .authentication import ADMIN_GROUP, BETA_GROUP
 from .directory import ROLES, DirectoryUnavailable, UserExists, UserNotFound, generate_password, get_directory
 from .models import AuditEntry
 
@@ -70,7 +70,8 @@ class IsDirectoryAdmin(BasePermission):
     message = "Only Fiberline admins can manage users."
 
     def has_permission(self, request, view):
-        return ADMIN_GROUP in getattr(request.user, "directory_groups", [])
+        groups = getattr(request.user, "directory_groups", [])
+        return ADMIN_GROUP in groups and BETA_GROUP not in groups
 
 
 def audit(request, action, target, details=None):
@@ -85,7 +86,9 @@ def audit(request, action, target, details=None):
 
 def sync_local_user(username, *, role, active):
     """Keeps the local copy in step, so a disabled user is refused at once, not only at the gateway."""
-    User.objects.filter(username=username).update(is_active=active, is_staff=active and role == "admin")
+    User.objects.filter(username=username).update(
+        is_active=active, is_staff=active and role == "admin", is_beta=role == "beta"
+    )
 
 
 def require_password_change(du):

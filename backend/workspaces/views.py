@@ -35,6 +35,10 @@ from .serializers import (
 )
 
 
+# Outside testers may create this many workspaces of their own.
+BETA_WORKSPACE_LIMIT = 10
+
+
 def _filter_by_query(queryset, request, param, field):
     value = request.query_params.get(param)
     return queryset.filter(**{field: value}) if value else queryset
@@ -48,12 +52,20 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def perform_create(self, serializer):
+        user = self.request.user
+        if user.is_beta:
+            if serializer.validated_data.get("visibility") == Visibility.PUBLIC:
+                raise PermissionDenied("Beta testers cannot make workspaces public.")
+            if Workspace.objects.filter(created_by=user).count() >= BETA_WORKSPACE_LIMIT:
+                raise ValidationError({"detail": f"Beta testers can create up to {BETA_WORKSPACE_LIMIT} workspaces."})
         workspace = serializer.save(created_by=self.request.user)
         # The creator becomes the first admin, so the workspace is never left without one.
         WorkspaceMember.objects.create(workspace=workspace, user=self.request.user, role=Role.ADMIN)
 
     def perform_update(self, serializer):
         self._require_admin(serializer.instance)
+        if self.request.user.is_beta and serializer.validated_data.get("visibility") == Visibility.PUBLIC:
+            raise PermissionDenied("Beta testers cannot make workspaces public.")
         before = serializer.instance.visibility
         old_name = serializer.instance.name
         workspace = serializer.save()
@@ -78,6 +90,8 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
         all or nothing. Body: {"ids": [...], "visibility": "public" | "private"}."""
         ids = request.data.get("ids")
         value = request.data.get("visibility")
+        if request.user.is_beta and value == Visibility.PUBLIC:
+            raise PermissionDenied("Beta testers cannot make workspaces public.")
         if value not in Visibility.values:
             raise ValidationError({"visibility": "Must be 'public' or 'private'."})
         if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(i, int) for i in ids):
@@ -134,12 +148,14 @@ class WorkspaceMemberViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         self._require_admin(serializer.validated_data["workspace"].id)
+        permissions.require_can_grant_to(self.request.user, serializer.validated_data["user"])
         serializer.save()
 
     @transaction.atomic
     def perform_update(self, serializer):
         member = serializer.instance
         self._require_admin(member.workspace_id)
+        permissions.require_can_grant_to(self.request.user, serializer.validated_data.get("user", member.user))
         new_role = serializer.validated_data.get("role", member.role)
         if member.role == Role.ADMIN and new_role != Role.ADMIN:
             self._ensure_another_admin(member)
@@ -217,10 +233,14 @@ class CollectionMemberViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         self._require_manage(serializer.validated_data["collection"])
+        permissions.require_can_grant_to(self.request.user, serializer.validated_data["user"])
         serializer.save()
 
     def perform_update(self, serializer):
         self._require_manage(serializer.instance.collection)
+        permissions.require_can_grant_to(
+            self.request.user, serializer.validated_data.get("user", serializer.instance.user)
+        )
         serializer.save()
 
     def perform_destroy(self, instance):
