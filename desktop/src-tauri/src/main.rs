@@ -43,6 +43,8 @@ fn is_binary_body(content_type: &str, bytes: &[u8]) -> bool {
 
 // ---------- Shared types ----------
 
+mod local;
+
 #[derive(Serialize, Deserialize, Clone)]
 struct KeyValue {
     key: String,
@@ -68,6 +70,27 @@ struct AppState {
     pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
     /// Responses shown in the Visualize tab, served by the `dkpreview` protocol.
     previews: Mutex<PreviewStore>,
+    /// True when running without a backend/account (button or `DAKIYA_LOCAL=1`).
+    local_mode: Mutex<bool>,
+    /// In-memory local store, persisted to `<data_dir>/local-data.json`.
+    local_store: Mutex<Option<local::LocalStore>>,
+}
+
+fn ensure_local_store<'a>(state: &'a AppState) -> Result<std::sync::MutexGuard<'a, Option<local::LocalStore>>, String> {
+    let mut guard = state.local_store.lock().map_err(|_| "Local store lock failed.".to_string())?;
+    if guard.is_none() {
+        let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+        *guard = Some(local::LocalStore::load_or_seed(dir.as_deref()));
+    }
+    Ok(guard)
+}
+
+#[tauri::command]
+fn enter_local_mode(state: State<'_, AppState>) -> Result<Value, String> {
+    drop(ensure_local_store(&state)?);
+    *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? = true;
+    set_user(&state, Some("local".to_string()))?;
+    Ok(local::local_me())
 }
 
 // ---------- Response preview (Visualize tab) ----------
@@ -478,6 +501,11 @@ async fn migrate_legacy(state: &AppState) -> Result<Option<Value>, String> {
 /// Returns the user, or null when the sign-in page should be shown.
 #[tauri::command]
 async fn restore_session(state: State<'_, AppState>) -> Result<Option<Value>, String> {
+    if *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? {
+        drop(ensure_local_store(&state)?);
+        set_user(&state, Some("local".to_string()))?;
+        return Ok(Some(local::local_me()));
+    }
     let file = read_accounts(&state);
     let slot_account = slot_key(&state).and_then(|k| file.slots.get(&k).cloned());
     if let Some(username) = slot_account {
@@ -502,9 +530,11 @@ fn remembered_accounts(state: State<'_, AppState>) -> Vec<String> {
 /// Switches this window to a remembered account.
 #[tauri::command]
 async fn use_account(state: State<'_, AppState>, username: String) -> Result<Value, String> {
-    try_stored(&state, &username)
+    let me = try_stored(&state, &username)
         .await?
-        .ok_or_else(|| format!("The saved session of {username} has ended. Sign in again."))
+        .ok_or_else(|| format!("The saved session of {username} has ended. Sign in again."))?;
+    *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? = false;
+    Ok(me)
 }
 
 /// Removes a remembered account from this machine without signing it out elsewhere.
@@ -568,6 +598,7 @@ async fn login(
     } else {
         forget_account(&state, &account);
     }
+    *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? = false;
     activate(&state, &account, session)?;
     Ok(me)
 }
@@ -576,6 +607,11 @@ async fn login(
 /// the cookies. Other windows signed in as other accounts are not affected.
 #[tauri::command]
 async fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    if *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? {
+        *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? = false;
+        set_user(&state, None)?;
+        return Ok(());
+    }
     let client = current_client(&state)?;
     // Best effort: sign-out on this machine must work even when the server is unreachable.
     let _ = client.post(format!("{}/api/logout", state.auth_base)).send().await;
@@ -608,6 +644,17 @@ async fn api_call(state: State<'_, AppState>, call: ApiCall) -> Result<Value, St
     }
     let method = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|e| format!("Invalid method: {e}"))?;
+
+    if *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? {
+        let mut guard = ensure_local_store(&state)?;
+        let store = guard.as_mut().expect("local store initialized");
+        let (res, dirty) = store.handle(method.as_str(), &call.path, call.body);
+        if dirty {
+            let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+            store.save(dir.as_deref())?;
+        }
+        return res;
+    }
 
     let client = current_client(&state)?;
     let mut request = client.request(method, format!("{}{}", state.api_base, call.path));
@@ -1304,6 +1351,8 @@ fn main() {
         send_cancel: Mutex::new(None),
         pending_update: Mutex::new(None),
         previews: Mutex::new(PreviewStore::default()),
+        local_mode: Mutex::new(std::env::var("DAKIYA_LOCAL").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))),
+        local_store: Mutex::new(None),
     };
 
     tauri::Builder::default()
@@ -1323,6 +1372,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            enter_local_mode,
             login,
             logout,
             restore_session,

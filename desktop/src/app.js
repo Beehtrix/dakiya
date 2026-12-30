@@ -7943,6 +7943,21 @@
         });
     };
 
+    const localBtn = $("local-btn");
+    if (localBtn) {
+      localBtn.onclick = async () => {
+        localBtn.disabled = true;
+        $("login-error").textContent = "";
+        try {
+          await enterApp(await invoke("enter_local_mode"));
+        } catch (err) {
+          $("login-error").textContent = errText(err);
+        } finally {
+          localBtn.disabled = false;
+        }
+      };
+    }
+
     initTitlebar();
     initPanes();
     applySidebar();
