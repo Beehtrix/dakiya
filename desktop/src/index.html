@@ -16,7 +16,9 @@
     <header class="titlebar" data-tauri-drag-region>
       <button id="app-menu-btn" class="titlebar-btn" type="button" aria-haspopup="menu" aria-label="Menu" title="Menu"></button>
       <div class="titlebar-brand" data-tauri-drag-region>
-        <div class="workspace-icon" data-tauri-drag-region>F</div>
+        <div class="workspace-icon brand-mark" data-tauri-drag-region aria-hidden="true">
+          <svg viewBox="0 0 512 512" width="100%" height="100%"><rect width="512" height="512" rx="108" fill="#24201c"/><path d="M92 244 L412 114 L238 294 Z" fill="#e69a45"/><path d="M256 322 L412 114 L318 402 Z" fill="#a85113"/><path d="M212 276 L412 114 L256 322 L214 378 Z" fill="#f7efe3"/><path d="M214 378 L256 322 L274 344 Z" fill="#70340b"/></svg>
+        </div>
         <span data-tauri-drag-region>Dakiya</span>
       </div>
       <div class="titlebar-fill" data-tauri-drag-region></div>
@@ -34,7 +36,9 @@
     <!-- Sign-in -->
     <div id="login-view" class="login-view hidden">
       <form class="login-card" id="login-form">
-        <div class="workspace-icon big">F</div>
+        <div class="workspace-icon big brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 512 512" width="100%" height="100%"><rect width="512" height="512" rx="108" fill="#24201c"/><path d="M92 244 L412 114 L238 294 Z" fill="#e69a45"/><path d="M256 322 L412 114 L318 402 Z" fill="#a85113"/><path d="M212 276 L412 114 L256 322 L214 378 Z" fill="#f7efe3"/><path d="M214 378 L256 322 L274 344 Z" fill="#70340b"/></svg>
+        </div>
         <h1>Sign in to Dakiya</h1>
         <p class="muted">Use your company account.</p>
         <div id="login-accounts" class="login-accounts hidden"></div>

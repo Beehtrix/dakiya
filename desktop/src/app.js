@@ -6495,8 +6495,8 @@
   // Responses over this size are shown cut short (the window stays responsive); the whole body
   // can still be copied or saved to a file.
   const RESPONSE_VIEW_LIMIT = 2 * 1024 * 1024; // about 1.5 s to lay out the first time
-  // Saved responses go to the backend, which takes request bodies up to 40 MB.
-  const SAVE_RESPONSE_LIMIT = 20 * 1024 * 1024;
+  // Saved responses must fit within the backend's MAX_SAVED_BODY limit (5 MB).
+  const SAVE_RESPONSE_LIMIT = 5 * 1024 * 1024;
 
   function responseText(r) {
     if (r.prettyBody === undefined) {

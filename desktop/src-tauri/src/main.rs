@@ -151,7 +151,11 @@ fn preview_store(
     while store.items.len() > MAX_PREVIEWS {
         store.items.remove(0);
     }
-    Ok(format!("http://dkpreview.localhost/{id}"))
+    #[cfg(target_os = "windows")]
+    let url = format!("http://dkpreview.localhost/{id}");
+    #[cfg(not(target_os = "windows"))]
+    let url = format!("dkpreview://localhost/{id}");
+    Ok(url)
 }
 
 fn preview_response(app: &tauri::AppHandle, uri_path: &str) -> tauri::http::Response<Vec<u8>> {
@@ -793,7 +797,7 @@ fn classify(err: &reqwest::Error, causes: &[String]) -> (String, Option<String>)
     } else if err.is_timeout() {
         ("Timeout", format!("The server sent nothing for {} minutes.", SEND_IDLE_TIMEOUT.as_secs() / 60))
     } else if has("unknownissuer") || has("unknown issuer") || has("self signed") || has("self-signed") {
-        ("TLS", "The server's certificate is not signed by a trusted authority (self-signed or a private CA). Install that CA in Windows, or use http for local testing.".to_string())
+        ("TLS", "The server's certificate is not signed by a trusted authority (self-signed or a private CA). Install that CA in your OS trust store, or use http for local testing.".to_string())
     } else if has("notvalidforname") || has("not valid for name") || has("certificate is not valid for") {
         ("TLS", "The certificate does not cover this host name. Check the URL's host.".to_string())
     } else if has("expired") && (has("certificate") || has("cert")) {
@@ -802,9 +806,9 @@ fn classify(err: &reqwest::Error, causes: &[String]) -> (String, Option<String>)
         ("TLS", "The secure connection could not be set up. If the server speaks plain HTTP, use http://.".to_string())
     } else if has("dns error") || has("failed to lookup") || has("no such host") || has("name or service not known") {
         ("DNS", "The host name could not be found. Check for typos, or that you are on the right network or VPN.".to_string())
-    } else if has("connection refused") || has("actively refused") || has("os error 10061") {
+    } else if has("connection refused") || has("actively refused") || has("os error 10061") || has("os error 61") {
         ("Connection", "Nothing accepted the connection on that host and port. Is the server running?".to_string())
-    } else if has("connection reset") || has("os error 10054") || has("connection closed") {
+    } else if has("connection reset") || has("os error 10054") || has("os error 54") || has("connection closed") {
         ("Connection", "The server closed the connection. It may have crashed or rejected the request.".to_string())
     } else if err.is_redirect() {
         ("Redirect", format!("Stopped after {MAX_REDIRECTS} redirects. The server may redirect in a loop."))

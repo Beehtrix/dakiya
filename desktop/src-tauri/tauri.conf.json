@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: http://dkpreview.localhost; frame-src http://dkpreview.localhost; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: http://dkpreview.localhost dkpreview://localhost; frame-src http://dkpreview.localhost dkpreview://localhost; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {
@@ -32,6 +32,7 @@
     ],
     "icon": [
       "icons/icon.ico",
+      "icons/icon.icns",
       "icons/icon.png"
     ],
     "windows": {

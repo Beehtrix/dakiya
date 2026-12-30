@@ -68,13 +68,23 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
         run: pip install -r backend/requirements.txt
+      - name: Raise MariaDB max_allowed_packet for 25 MB body tests
+        run: >-
+          python -c "import os, pymysql;
+          c = pymysql.connect(host=os.environ['DB_HOST'], user=os.environ['DB_USER'], password=os.environ['DB_PASSWORD']);
+          c.cursor().execute('SET GLOBAL max_allowed_packet = 67108864');
+          c.close()"
       - name: Run Django test suite
         working-directory: backend
         run: python manage.py test
 
   desktop-rust-check:
-    name: Desktop Rust check (Windows)
-    runs-on: windows-latest
+    name: Desktop Rust check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
