@@ -67,7 +67,13 @@
 
 ### Standalone desktop (no backend required)
 
-Download the Windows (`.exe`) or macOS (`.dmg`) installer from the [Releases](https://github.com/aria-dev/dakiya/releases) page once published, or build locally from source:
+Download the Windows (`.exe`) or macOS (`.dmg`) installer from the [latest release](https://github.com/aria-dev/dakiya/releases/latest), or build locally from source:
+
+> **macOS note (unsigned build):** macOS builds are currently ad-hoc signed rather than Apple-notarized. After dragging **Dakiya.app** into `/Applications`, run once if Gatekeeper blocks a browser download:
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Dakiya.app
+> ```
 
 ```bash
 # Requires Rust (stable) and Tauri v2 prerequisites
