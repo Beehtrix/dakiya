@@ -1,6 +1,6 @@
 [package]
 name = "dakiya-desktop"
-version = "0.1.10"
+version = "0.2.0"
 description = "Dakiya: internal API client"
 authors = ["Dakiya"]
 edition = "2021"
