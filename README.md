@@ -125,7 +125,7 @@ Or build the container:
 docker build -t dakiya-backend:local backend/
 ```
 
-Point the desktop app at your server using `DAKIYA_API_URL` and `DAKIYA_AUTH_URL`.
+Point the desktop app at your server directly from the **Servers** page (click **Change…** on the sign-in screen, or **Servers…** in the menu), or set `DAKIYA_API_URL` and `DAKIYA_AUTH_URL` at launch.
 
 ## Repository layout
 

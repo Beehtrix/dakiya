@@ -6,6 +6,7 @@ Desktop app for Dakiya, the API client. Rust and Tauri v2, targeting Windows and
 
 Sign-in (server account or Local Mode), workspaces, collections and folders, requests with every body type (none, raw, x-www-form-urlencoded, form-data, binary), variables and environments, sharing, user admin, console, code snippet sidebar, and signed over-the-air update support are all implemented.
 
+- **Servers:** click **Change…** on the sign-in screen (or **Servers…** in the menu) to add, test, and switch between live, self-hosted, or local backend servers without rebuilding. Saved server profiles are stored in `<app_local_data_dir>/servers.json` (`0o600` on Unix). `DAKIYA_API_URL` and `DAKIYA_AUTH_URL` still override the initial server on launch.
 - **Local Mode:** click **Continue without account** on the sign-in screen, or launch with `DAKIYA_LOCAL=1` (`true` also accepted). Workspaces, collections, folders, requests, saved responses, environments, and variables are stored locally in `<app_local_data_dir>/local-data.json` without a backend server. Server-only features (feedback, sharing, workspace visibility, and password change) are hidden while in Local Mode.
 - **Code snippets:** the `</>` button beside Send opens a sidebar with the request as cURL, Node.js (fetch), Python (requests) or Bash. Secret variables and Auth credentials show as `YOUR_...` placeholders unless "Include secret values" is ticked.
 - **Updates:** configure your own minisign public key and release feed URL in `src-tauri/tauri.conf.json` (`plugins.updater`) and set `bundle.createUpdaterArtifacts` to `true` to enable signed OTA updates. Dev builds never update.
@@ -21,6 +22,7 @@ src/                 Frontend: plain HTML, CSS and JS (no bundler)
 tests/               `node tests/editing.test.js`, `node tests/snippets.test.js`, `node tests/xml.test.js`
 src-tauri/           Rust backend (Tauri v2)
   src/main.rs        Tauri commands, including send_request, sessions, and updates
+  src/servers.rs     Saved server profiles (`servers.json`) and URL validation
   src/local.rs       Local Mode store (`local-data.json`)
   tauri.conf.json    App config, window, CSP, bundle
   capabilities/      Permissions for the webview

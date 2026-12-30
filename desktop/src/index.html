@@ -42,6 +42,13 @@
         </div>
         <h1>Sign in to Dakiya</h1>
         <p class="muted">Sign in to sync with a server, or continue locally.</p>
+        <div id="login-server-bar" class="login-server-bar">
+          <div class="login-server-info">
+            <span class="login-server-label">Server</span>
+            <span id="login-server-value" class="login-server-value mono">…</span>
+          </div>
+          <button id="login-server-btn" class="btn-link" type="button">Change…</button>
+        </div>
         <div id="login-accounts" class="login-accounts hidden"></div>
         <label class="field">
           <span class="field-label">Username</span>
@@ -61,6 +68,9 @@
         <button id="local-btn" class="btn-secondary wide" type="button">Continue without account</button>
       </form>
     </div>
+
+    <!-- Pre-login server management -->
+    <div id="servers-view" class="servers-view hidden" aria-label="Servers"></div>
 
     <!-- Main app -->
     <div id="app-view" class="app hidden">
@@ -97,6 +107,7 @@
         <section id="fb-page" class="env-page admin-page hidden" aria-label="Feedback"></section>
         <section id="analytics-page" class="env-page admin-page analytics-page hidden" aria-label="Analytics"></section>
         <section id="fbticket-page" class="env-page admin-page fb-ticket hidden" aria-label="Feedback ticket"></section>
+        <section id="servers-page" class="env-page admin-page hidden" aria-label="Servers"></section>
 
         <!-- Shown instead of the request area while the app is starting, so a reload never flashes an empty shell. -->
         <section id="skeleton-request" class="skel-request" aria-hidden="true">
