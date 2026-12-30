@@ -4,8 +4,8 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework import authentication, exceptions
 
-ADMIN_GROUP = "fiberline-admins"
-BETA_GROUP = "fiberline-beta-testers"
+ADMIN_GROUP = "dakiya-admins"
+BETA_GROUP = "dakiya-beta-testers"
 # "Last seen" is written at most this often, so reads do not turn into writes.
 LAST_SEEN_STEP = timedelta(minutes=5)
 # All a user with a temporary password may call until they choose their own.

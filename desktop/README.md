@@ -1,13 +1,13 @@
-# fiberline-desktop
+# dakiya-desktop
 
-Desktop app for Fiberline, the internal API client. Rust and Tauri v2, Windows first.
+Desktop app for Dakiya, the internal API client. Rust and Tauri v2, Windows first.
 
 ## Status
 
-The MVP is built: sign-in through Authelia, workspaces, collections and folders, requests with every body type (none, raw, x-www-form-urlencoded, form-data, binary), variables and environments, sharing, user admin, console, a code snippet sidebar and over-the-air updates. See [HANDOFF.md](../HANDOFF.md) for details and what is not yet checked.
+The MVP is built: sign-in through Authelia, workspaces, collections and folders, requests with every body type (none, raw, x-www-form-urlencoded, form-data, binary), variables and environments, sharing, user admin, console, a code snippet sidebar and over-the-air update support.
 
 - **Code snippets:** the `</>` button beside Send opens a sidebar with the request as cURL, Node.js (fetch), Python (requests) or Bash. Secret variables and Auth credentials show as `YOUR_...` placeholders unless "Include secret values" is ticked.
-- **Updates:** release builds check the signed feed in the public `fiberline-downloads` repo after sign-in. Menu > Check for updates. Dev builds never update. Releases are made by `fiberline-release`.
+- **Updates:** configure your own minisign public key and release feed URL in `src-tauri/tauri.conf.json` (`plugins.updater`) and set `bundle.createUpdaterArtifacts` to `true` to enable signed OTA updates. Dev builds never update.
 
 ## Layout
 
@@ -34,14 +34,14 @@ The frontend is plain files on purpose. This machine has Node 16, which is too o
 ## Run
 
 ```powershell
-cd fiberline-desktop\src-tauri
+cd dakiya-desktop\src-tauri
 cargo tauri dev
 ```
 
 ## Build
 
 ```powershell
-cd fiberline-desktop\src-tauri
+cd dakiya-desktop\src-tauri
 cargo tauri build
 ```
 

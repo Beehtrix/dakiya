@@ -106,7 +106,7 @@
     return fn(cmd, args);
   }
 
-  // Calls the Fiberline backend through the Rust proxy (which holds the session cookie).
+  // Calls the Dakiya backend through the Rust proxy (which holds the session cookie).
   function api(method, path, body) {
     return invoke("api_call", { call: { method, path, body: body === undefined ? null : body } });
   }
@@ -2993,7 +2993,7 @@
             title: "Format the JSON body",
             onclick: () => {
               try {
-                const pretty = mode() === "xml" ? window.FiberlineXml.beautifyXml(textarea.value) : beautifyJson(textarea.value);
+                const pretty = mode() === "xml" ? window.DakiyaXml.beautifyXml(textarea.value) : beautifyJson(textarea.value);
                 if (pretty !== textarea.value) replaceRange(textarea, 0, textarea.value.length, pretty);
               } catch (err) {
                 toast(`Cannot beautify: ${errText(err)}`, "error");
@@ -3060,7 +3060,7 @@
 
       const kind = mode();
       const markup = kind === "xml" || kind === "html";
-      const syn = rich ? (markup ? window.FiberlineXml.xmlRanges(text) : syntaxRanges(text)) : [];
+      const syn = rich ? (markup ? window.DakiyaXml.xmlRanges(text) : syntaxRanges(text)) : [];
       if (beautify) {
         beautify.classList.toggle("hidden", kind === "html");
         beautify.title = kind === "xml" ? "Format the XML body" : "Format the JSON body";
@@ -3112,7 +3112,7 @@
         try {
           const kind = mode();
           // XML is always checked; HTML is not (it is allowed to be loose); JSON as described above.
-          lintErr = kind === "xml" ? window.FiberlineXml.xmlLint(text) : kind === "html" ? null : window.FiberlineEditing.jsonLint(text, { always: lint() });
+          lintErr = kind === "xml" ? window.DakiyaXml.xmlLint(text) : kind === "html" ? null : window.DakiyaEditing.jsonLint(text, { always: lint() });
         } catch {
           lintErr = null;
         }
@@ -3269,7 +3269,7 @@
       if (!readOnly) wireVarComplete(textarea, root, caretPointTextarea);
     }
     textarea.addEventListener("scroll", syncScroll);
-    const E = window.FiberlineEditing;
+    const E = window.DakiyaEditing;
     const noSelection = () => textarea.selectionStart === textarea.selectionEnd;
     // The current line with its newline, and where to cut so no empty line is left behind.
     const currentLine = () => {
@@ -3760,7 +3760,7 @@
   }
 
   async function openAdminPage() {
-    if (!isAdmin()) return toast("Only Fiberline admins can manage users.", "error");
+    if (!isAdmin()) return toast("Only Dakiya admins can manage users.", "error");
     if (S.page === "request" && !(await leaveDraft())) return;
     S.page = "admin";
     S.admin = S.admin || { tab: "users", users: [], audit: [], query: "", loaded: false };
@@ -3951,7 +3951,7 @@
   async function setActive(u, active) {
     if (!active) {
       const ok = await confirmAction(
-        `Disable ${u.display_name || u.username}? They are signed out of Fiberline within a minute and cannot sign in until enabled again. Their work stays.`,
+        `Disable ${u.display_name || u.username}? They are signed out of Dakiya within a minute and cannot sign in until enabled again. Their work stays.`,
         "Disable",
       );
       if (!ok) return;
@@ -4161,7 +4161,7 @@
     save.addEventListener("click", () =>
       run(async () => {
         const stamp = new Date().toISOString().slice(0, 10);
-        if (await invoke("save_text_file", { name: `fiberline-new-users-${stamp}.csv`, contents: csvText })) {
+        if (await invoke("save_text_file", { name: `dakiya-new-users-${stamp}.csv`, contents: csvText })) {
           saved = true;
           toast("Saved. Delete the file once the passwords are handed out.", "ok");
         }
@@ -4463,7 +4463,7 @@
             .then(() => {
               if (onDone) onDone();
               dlg.close();
-              toast(forced ? "Password changed. Welcome to Fiberline." : "Password changed. Use it the next time you sign in.", "ok");
+              toast(forced ? "Password changed. Welcome to Dakiya." : "Password changed. Use it the next time you sign in.", "ok");
             })
             .catch((err) => fail(errText(err)));
         },
@@ -5035,7 +5035,7 @@
   const dayLabel = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 
   async function openAnalytics() {
-    if (!isAdmin()) return toast("Only Fiberline admins can see analytics.", "error");
+    if (!isAdmin()) return toast("Only Dakiya admins can see analytics.", "error");
     if (S.page === "request" && !(await leaveDraft())) return;
     S.an = S.an || { days: 30, data: null, error: null, loading: false };
     ensurePageTab(ANALYTICS_TAB);
@@ -6226,7 +6226,7 @@
         // Checked as JSON when the Content-Type is JSON or not set (JSON is the default).
         lint: () => {
           const type = d.headers.filter((h) => h.enabled !== false && (h.key || "").trim().toLowerCase() === "content-type").pop();
-          return !type || window.FiberlineSnippets.isJsonType(type.value);
+          return !type || window.DakiyaSnippets.isJsonType(type.value);
         },
         onChange: (text) => {
           d.bodyRaw = text;
@@ -6271,8 +6271,8 @@
     const row = contentTypeRow(d);
     if (!row) return "json";
     const v = row.value || "";
-    if (window.FiberlineSnippets.isJsonType(v)) return "json";
-    if (window.FiberlineXml.isXmlType(v)) return "xml";
+    if (window.DakiyaSnippets.isJsonType(v)) return "json";
+    if (window.DakiyaXml.isXmlType(v)) return "xml";
     if (/^\s*(text\/html|application\/xhtml)/i.test(v)) return "html";
     return "text";
   }
@@ -6435,7 +6435,7 @@
             class: "btn-secondary btn-small",
             type: "button",
             disabled: tooBig,
-            title: tooBig ? `Too large to keep in Fiberline (over ${formatBytes(SAVE_RESPONSE_LIMIT)}). Use "Save to file".` : "Keep this response with the request",
+            title: tooBig ? `Too large to keep in Dakiya (over ${formatBytes(SAVE_RESPONSE_LIMIT)}). Use "Save to file".` : "Keep this response with the request",
             onclick: () => run(saveResponse),
           },
           "Save response",
@@ -6504,7 +6504,7 @@
         r.prettyBody = r.body.slice(0, RESPONSE_VIEW_LIMIT);
       } else {
         try {
-          r.prettyBody = responseKind(r) === "xml" || responseKind(r) === "svg" ? window.FiberlineXml.beautifyXml(r.body) : beautifyJson(r.body);
+          r.prettyBody = responseKind(r) === "xml" || responseKind(r) === "svg" ? window.DakiyaXml.beautifyXml(r.body) : beautifyJson(r.body);
         } catch {
           r.prettyBody = r.body;
         }
@@ -6527,7 +6527,7 @@
     if (r.binary) kind = type === "application/pdf" ? "pdf" : type.startsWith("image/") ? "image" : "binary";
     else if (/json/.test(type)) kind = "json";
     else if (type === "image/svg+xml") kind = "svg";
-    else if (window.FiberlineXml.isXmlType(type)) kind = "xml";
+    else if (window.DakiyaXml.isXmlType(type)) kind = "xml";
     else if (type === "text/html" || type === "application/xhtml+xml") kind = "html";
     else if (!type || type === "text/plain") {
       const head = String(r.body || "").slice(0, 300).trimStart();
@@ -6551,13 +6551,13 @@
       el("p", {}, `Binary response (${type}, ${formatBytes(r.sizeBytes)}).`),
       kept
         ? el("p", { class: "muted" }, canVisualize(r) ? "Open the Visualize tab to see it, or save it to a file." : "It cannot be shown as text. Save it to a file.")
-        : el("p", { class: "muted" }, `Over ${formatBytes(25 * 1024 * 1024)}: Fiberline does not keep binary responses this large.`),
+        : el("p", { class: "muted" }, `Over ${formatBytes(25 * 1024 * 1024)}: Dakiya does not keep binary responses this large.`),
       kept ? el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(() => saveResponseToFile(r)) }, "Save to file…") : null,
     );
   }
 
   // Blob URLs are used only when the app is opened in a plain browser (tests); in the desktop app
-  // the page comes from the flpreview protocol, which carries its own security policy.
+  // the page comes from the dkpreview protocol, which carries its own security policy.
   async function previewUrl(r) {
     if (r.previewUrl) return r.previewUrl;
     const type = responseType(r) || (responseKind(r) === "html" ? "text/html" : "");
@@ -6672,9 +6672,9 @@
       // another Content-Type (often text/plain from an import) they go too when what is left is JSON.
       const type = headers.filter((h) => h.key.toLowerCase() === "content-type").pop();
       if (body && type) {
-        const stripped = window.FiberlineSnippets.stripJsonComments(body);
+        const stripped = window.DakiyaSnippets.stripJsonComments(body);
         if (stripped !== body) {
-          let json = window.FiberlineSnippets.isJsonType(type.value);
+          let json = window.DakiyaSnippets.isJsonType(type.value);
           if (!json) {
             try {
               JSON.parse(stripped);
@@ -6852,7 +6852,7 @@
     };
     renderRequestBar();
     try {
-      // Sent by the Rust side without Fiberline's session, so the API under test never sees it.
+      // Sent by the Rust side without Dakiya's session, so the API under test never sees it.
       const res = await invoke("send_request", { input: request });
       entry.response = res;
       deliver(res);
@@ -6927,7 +6927,7 @@
   function mountSnippet() {
     if (SNIP.mounted) return;
     SNIP.mounted = true;
-    const langs = window.FiberlineSnippets.LANGUAGES;
+    const langs = window.DakiyaSnippets.LANGUAGES;
     if (!langs.some((l) => l.id === SNIP.lang)) SNIP.lang = langs[0].id;
     SNIP.codeBox = el("div", { class: "snip-code" });
     SNIP.note = el("p", { class: "muted snip-note" });
@@ -6997,7 +6997,7 @@
     let code = "";
     let problem = "";
     try {
-      code = window.FiberlineSnippets.generate(SNIP.lang, snippetRequest(draft));
+      code = window.DakiyaSnippets.generate(SNIP.lang, snippetRequest(draft));
     } catch (err) {
       problem = errText(err);
     }
@@ -7005,7 +7005,7 @@
     // Coloured tokens, split into numbered lines (a token such as a body string can span lines).
     const lines = [[]];
     if (code) {
-      for (const t of window.FiberlineSnippets.highlight(SNIP.lang, code.replace(/\n$/, ""))) {
+      for (const t of window.DakiyaSnippets.highlight(SNIP.lang, code.replace(/\n$/, ""))) {
         t.text.split("\n").forEach((part, k) => {
           if (k) lines.push([]);
           if (part) lines[lines.length - 1].push(t.cls ? el("span", { class: t.cls }, part) : part);
@@ -7590,7 +7590,7 @@
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
         signedIn && S.me.is_admin ? { label: "Analytics", action: openAnalytics } : null,
         { label: "Check for updates…", action: () => checkForUpdates(true) },
-        { label: appVersion ? `Fiberline ${appVersion}` : "Fiberline", disabled: true },
+        { label: appVersion ? `Dakiya ${appVersion}` : "Dakiya", disabled: true },
         "-",
         { label: "Light theme", checked: pref === "light", action: () => setTheme("light") },
         { label: "Dark theme", checked: pref === "dark", action: () => setTheme("dark") },
@@ -7750,8 +7750,8 @@
     const groups = me.groups || [];
     if (me.is_beta) return "Beta tester";
     if (me.is_admin) return "Admin";
-    if (groups.includes("fiberline-editors")) return "Editor";
-    if (groups.includes("fiberline-viewers")) return "Viewer";
+    if (groups.includes("dakiya-editors")) return "Editor";
+    if (groups.includes("dakiya-viewers")) return "Viewer";
     return "Member";
   }
 
@@ -7858,7 +7858,7 @@
   // The account shows in the taskbar, so several open windows can be told apart.
   function setWindowTitle(me) {
     const win = appWindow();
-    if (win && win.setTitle) run(() => win.setTitle(me ? `Fiberline · ${me.username}` : "Fiberline"));
+    if (win && win.setTitle) run(() => win.setTitle(me ? `Dakiya · ${me.username}` : "Dakiya"));
   }
 
   // "Continue as …" for every account with a saved session on this computer.
@@ -8057,7 +8057,7 @@
       }
       const notes = info.notes ? `\n\n${info.notes}` : "";
       const ok = await confirmAction(
-        `Fiberline ${info.version} is available (you have ${info.currentVersion}).${notes}\n\nThe app restarts to finish the update.`,
+        `Dakiya ${info.version} is available (you have ${info.currentVersion}).${notes}\n\nThe app restarts to finish the update.`,
         "Update and restart",
       );
       if (!ok) return;

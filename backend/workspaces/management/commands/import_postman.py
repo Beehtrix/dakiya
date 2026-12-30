@@ -15,7 +15,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("directory", help="Folder holding one sub-folder per workspace.")
-        parser.add_argument("--user", required=True, help="Fiberline username that will own the import.")
+        parser.add_argument("--user", required=True, help="Dakiya username that will own the import.")
         parser.add_argument("--apply", action="store_true", help="Write to the database. Without it, nothing is saved.")
 
     def handle(self, *args, directory, user, apply, **options):
@@ -25,7 +25,7 @@ class Command(BaseCommand):
         try:
             owner = get_user_model().objects.get(username=user)
         except get_user_model().DoesNotExist:
-            raise CommandError(f"No Fiberline user '{user}'. Sign in once as that user first.")
+            raise CommandError(f"No Dakiya user '{user}'. Sign in once as that user first.")
 
         report = import_directory(root, owner, dry_run=not apply)
         self.stdout.write(self.style.WARNING("DRY RUN: nothing was saved. Add --apply to import.") if not apply else "Imported.")

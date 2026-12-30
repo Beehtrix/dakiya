@@ -323,5 +323,5 @@
 
   const api = { isXmlType, scan, xmlLint, xmlRanges, beautifyXml };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else root.FiberlineXml = api;
+  else root.DakiyaXml = api;
 })(typeof window !== "undefined" ? window : this);

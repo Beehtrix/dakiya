@@ -17,7 +17,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const ALLOWED_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-/// Calls to Fiberline's own backend.
+/// Calls to Dakiya's own backend.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Requests sent by the user: connecting must finish within this time...
 const SEND_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -60,13 +60,13 @@ struct AppState {
     user: Mutex<Option<String>>,
     /// This copy of the app's slot (see "Remembered sign-in"). Set once the window starts.
     instance: Mutex<Option<Instance>>,
-    /// %LOCALAPPDATA%\com.fiberline.desktop. Holds approved-files.json.
+    /// %LOCALAPPDATA%\com.dakiya.desktop. Holds approved-files.json.
     data_dir: Mutex<Option<PathBuf>>,
     /// Stops the request being sent (Cancel button). Set while `send_request` runs.
     send_cancel: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// An update found by `check_update`, kept until `install_update` installs it.
     pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
-    /// Responses shown in the Visualize tab, served by the `flpreview` protocol.
+    /// Responses shown in the Visualize tab, served by the `dkpreview` protocol.
     previews: Mutex<PreviewStore>,
 }
 
@@ -74,7 +74,7 @@ struct AppState {
 //
 // A response page must not run inside the app's own security context: the app's CSP would break
 // its styles, and its scripts must never run. So the page is stored here and loaded in an iframe
-// from its own address (flpreview), which carries its own CSP: no scripts, no forms.
+// from its own address (dkpreview), which carries its own CSP: no scripts, no forms.
 
 /// Previews kept in memory; the oldest goes first.
 const MAX_PREVIEWS: usize = 6;
@@ -151,7 +151,7 @@ fn preview_store(
     while store.items.len() > MAX_PREVIEWS {
         store.items.remove(0);
     }
-    Ok(format!("http://flpreview.localhost/{id}"))
+    Ok(format!("http://dkpreview.localhost/{id}"))
 }
 
 fn preview_response(app: &tauri::AppHandle, uri_path: &str) -> tauri::http::Response<Vec<u8>> {
@@ -211,14 +211,14 @@ fn new_session(state: &AppState) -> Result<Session, String> {
     build_session(&state.api_base)
 }
 
-/// Builds the client used for Fiberline's own API and sign-in.
+/// Builds the client used for Dakiya's own API and sign-in.
 ///
-/// The local Caddy CA is accepted only in development: FIBERLINE_ACCEPT_INVALID_CERTS=1, or a
+/// The local Caddy CA is accepted only in development: DAKIYA_ACCEPT_INVALID_CERTS=1, or a
 /// debug build talking to a *.localhost server (so a copy opened from the taskbar works too).
 /// Release builds never accept it on their own. The client for user requests (send_request) is
 /// always strict.
 fn build_session(api_base: &str) -> Result<Session, String> {
-    let accept_invalid = std::env::var("FIBERLINE_ACCEPT_INVALID_CERTS")
+    let accept_invalid = std::env::var("DAKIYA_ACCEPT_INVALID_CERTS")
         .map(|v| v == "1")
         .unwrap_or(false)
         || (cfg!(debug_assertions) && is_local_dev_url(api_base));
@@ -264,7 +264,7 @@ fn replace_session(state: &AppState, fresh: Session) -> Result<(), String> {
 // slot remembers its last account, so the second window reopens as the account it had before.
 // accounts.json (in the app's local data folder) holds only usernames, never secrets.
 
-const KEYRING_SERVICE: &str = "com.fiberline.desktop";
+const KEYRING_SERVICE: &str = "com.dakiya.desktop";
 const MAX_SLOTS: usize = 32;
 
 #[derive(Serialize, Deserialize, Default)]
@@ -339,7 +339,7 @@ fn update_accounts(state: &AppState, change: impl FnOnce(&mut AccountsFile)) {
 }
 
 fn keyring_entry(state: &AppState, username: &str) -> Result<keyring::Entry, String> {
-    // One entry per Fiberline server and account, so a dev and a production install never mix.
+    // One entry per Dakiya server and account, so a dev and a production install never mix.
     keyring::Entry::new(KEYRING_SERVICE, &format!("{}#{}", state.auth_base, username))
         .map_err(|e| format!("Could not open the credential store: {e}"))
 }
@@ -582,7 +582,7 @@ async fn logout(state: State<'_, AppState>) -> Result<(), String> {
     replace_session(&state, new_session(&state)?)
 }
 
-// ---------- Fiberline API proxy ----------
+// ---------- Dakiya API proxy ----------
 
 #[derive(Deserialize)]
 struct ApiCall {
@@ -592,7 +592,7 @@ struct ApiCall {
     body: Option<Value>,
 }
 
-/// Calls the Fiberline backend. The path must start with /api/ so the webview cannot reach other hosts.
+/// Calls the Dakiya backend. The path must start with /api/ so the webview cannot reach other hosts.
 #[tauri::command]
 async fn api_call(state: State<'_, AppState>, call: ApiCall) -> Result<Value, String> {
     if !call.path.starts_with("/api/") || call.path.contains("://") || call.path.contains("..") {
@@ -668,7 +668,7 @@ fn flatten(value: &Value) -> String {
 
 // ---------- Arbitrary HTTP requests (the user's own API under test) ----------
 
-const USER_AGENT_VALUE: &str = concat!("Fiberline/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT_VALUE: &str = concat!("Dakiya/", env!("CARGO_PKG_VERSION"));
 const MAX_REDIRECTS: usize = 10;
 
 #[derive(Deserialize)]
@@ -853,8 +853,8 @@ fn header_list(headers: &reqwest::header::HeaderMap) -> Vec<KeyValue> {
 
 /// Sends one HTTP request from the desktop app and returns the response, or a detailed failure.
 ///
-/// This uses a separate client with no Fiberline session cookies, so credentials for the
-/// API under test never leak to Fiberline and the Fiberline session never leaks to other hosts.
+/// This uses a separate client with no Dakiya session cookies, so credentials for the
+/// API under test never leak to Dakiya and the Dakiya session never leaks to other hosts.
 /// Certificates are always checked strictly here, also in development builds.
 #[tauri::command]
 async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Result<SendResponse, SendFailure> {
@@ -1243,7 +1243,7 @@ async fn build_form(state: &AppState, parts: Vec<FormPart>) -> Result<reqwest::m
 
 // ---------- Updates ----------
 //
-// The update feed (latest.json) and installers are published in the public fiberline-downloads
+// The update feed (latest.json) and installers are published in the public dakiya
 // repository. Every update is signed; the app only installs one that matches the public key in
 // tauri.conf.json (plugins.updater.pubkey). Development builds never update.
 
@@ -1289,11 +1289,11 @@ async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Re
 }
 
 fn main() {
-    let api_base = env_url("FIBERLINE_API_URL", option_env!("FIBERLINE_API_URL").unwrap_or("https://api.fiberline.localhost"));
+    let api_base = env_url("DAKIYA_API_URL", option_env!("DAKIYA_API_URL").unwrap_or("https://api.dakiya.localhost"));
     let state = AppState {
         session: Mutex::new(build_session(&api_base).expect("could not create the HTTP client")),
         api_base,
-        auth_base: env_url("FIBERLINE_AUTH_URL", option_env!("FIBERLINE_AUTH_URL").unwrap_or("https://auth.fiberline.localhost")),
+        auth_base: env_url("DAKIYA_AUTH_URL", option_env!("DAKIYA_AUTH_URL").unwrap_or("https://auth.dakiya.localhost")),
         user: Mutex::new(None),
         instance: Mutex::new(None),
         data_dir: Mutex::new(None),
@@ -1306,7 +1306,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
-        .register_uri_scheme_protocol("flpreview", |ctx, request| preview_response(ctx.app_handle(), request.uri().path()))
+        .register_uri_scheme_protocol("dkpreview", |ctx, request| preview_response(ctx.app_handle(), request.uri().path()))
         .setup(|app| {
             if let Ok(dir) = app.path().app_local_data_dir() {
                 let instance = claim_slot(&dir);
@@ -1336,7 +1336,7 @@ fn main() {
             install_update
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Fiberline");
+        .expect("error while running Dakiya");
 }
 
 #[cfg(test)]

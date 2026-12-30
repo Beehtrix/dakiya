@@ -71,8 +71,8 @@ TEMPLATES = [
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.mysql",
-        "NAME": os.environ.get("DB_NAME", "fiberline"),
-        "USER": os.environ.get("DB_USER", "fiberline"),
+        "NAME": os.environ.get("DB_NAME", "dakiya"),
+        "USER": os.environ.get("DB_USER", "dakiya"),
         "PASSWORD": os.environ.get("DB_PASSWORD", ""),
         "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
         "PORT": os.environ.get("DB_PORT", "3306"),
@@ -131,18 +131,18 @@ REST_FRAMEWORK = {
 }
 
 # User management: the backend's own LDAP account writes users and role groups.
-# See fiberline-iac/scripts/ldap-admin.sh (init) for the account and its access rules.
+# See dakiya-infra/scripts/ldap-admin.sh (init) for the account and its access rules.
 LDAP_URL = os.environ.get("LDAP_URL", "")
-LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "dc=fiberline,dc=local")
+LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "dc=dakiya,dc=local")
 LDAP_BIND_DN = os.environ.get("LDAP_BIND_DN", "")
 LDAP_BIND_PASSWORD = os.environ.get("LDAP_BIND_PASSWORD", "")
-FIBERLINE_DIRECTORY_CLASS = os.environ.get("FIBERLINE_DIRECTORY_CLASS", "accounts.directory.LdapDirectory")
+DAKIYA_DIRECTORY_CLASS = os.environ.get("DAKIYA_DIRECTORY_CLASS", "accounts.directory.LdapDirectory")
 
 # Encryption at rest for variable values and request credentials (config/encryption.py).
 # Back this key up apart from database backups: without it the secrets cannot be read.
-FIBERLINE_ENCRYPTION_KEY = os.environ.get("FIBERLINE_ENCRYPTION_KEY", "")
-FIBERLINE_ENCRYPTION_OLD_KEYS = env_list("FIBERLINE_ENCRYPTION_OLD_KEYS")
-if not FIBERLINE_ENCRYPTION_KEY:
+DAKIYA_ENCRYPTION_KEY = os.environ.get("DAKIYA_ENCRYPTION_KEY", "")
+DAKIYA_ENCRYPTION_OLD_KEYS = env_list("DAKIYA_ENCRYPTION_OLD_KEYS")
+if not DAKIYA_ENCRYPTION_KEY:
     if not DEBUG:
-        raise RuntimeError("FIBERLINE_ENCRYPTION_KEY must be set when DJANGO_DEBUG is off.")
-    FIBERLINE_ENCRYPTION_KEY = "insecure-dev-encryption-key-do-not-use-in-production"
+        raise RuntimeError("DAKIYA_ENCRYPTION_KEY must be set when DJANGO_DEBUG is off.")
+    DAKIYA_ENCRYPTION_KEY = "insecure-dev-encryption-key-do-not-use-in-production"

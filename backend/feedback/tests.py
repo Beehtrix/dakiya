@@ -11,9 +11,9 @@ def headers(username, groups):
     return {"Remote-User": username, "Remote-Groups": groups, "Remote-Email": f"{username}@example.com"}
 
 
-ADMIN = headers("asha", "fiberline-admins")
-RAVI = headers("ravi", "fiberline-editors")
-MEERA = headers("meera", "fiberline-viewers")
+ADMIN = headers("asha", "dakiya-admins")
+RAVI = headers("ravi", "dakiya-editors")
+MEERA = headers("meera", "dakiya-viewers")
 
 
 def b64(data: bytes) -> str:

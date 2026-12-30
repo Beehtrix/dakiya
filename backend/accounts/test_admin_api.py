@@ -68,11 +68,11 @@ def headers(username, groups):
     return {"Remote-User": username, "Remote-Groups": groups, "Remote-Email": f"{username}@example.com"}
 
 
-ADMIN = headers("asha", "fiberline-admins")
-EDITOR = headers("ravi", "fiberline-editors")
+ADMIN = headers("asha", "dakiya-admins")
+EDITOR = headers("ravi", "dakiya-editors")
 
 
-@override_settings(FIBERLINE_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
+@override_settings(DAKIYA_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
 class AdminApiTests(APITestCase):
     def setUp(self):
         FakeDirectory.users = {}
@@ -146,7 +146,7 @@ class AdminApiTests(APITestCase):
         self.assertFalse(User.objects.get(username="ravi").is_active)
         self.assertEqual(AuditEntry.objects.filter(action="user.update").count(), 2)
         # A disabled user is refused by the API at once.
-        self.assertEqual(self.call("get", "/api/workspaces/", headers("ravi", "fiberline-viewers")).status_code, 401)
+        self.assertEqual(self.call("get", "/api/workspaces/", headers("ravi", "dakiya-viewers")).status_code, 401)
         # Enabling again lets them back in.
         self.call("patch", "/api/admin/users/ravi/", ADMIN, {"active": True})
         self.assertTrue(User.objects.get(username="ravi").is_active)
@@ -161,7 +161,7 @@ class AdminApiTests(APITestCase):
     def test_last_active_admin_cannot_be_removed(self):
         # asha is the only active admin. kiran still holds an admin session at the gateway.
         seed("kiran", "admin", active=False)
-        kiran = headers("kiran", "fiberline-admins")
+        kiran = headers("kiran", "dakiya-admins")
         self.assertEqual(self.call("delete", "/api/admin/users/asha/", kiran).status_code, 400)
         self.assertEqual(self.call("patch", "/api/admin/users/asha/", kiran, {"role": "editor"}).status_code, 400)
         # With a second active admin, the change is allowed.

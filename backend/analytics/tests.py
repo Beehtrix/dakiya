@@ -10,7 +10,7 @@ from .models import HourlyUsage, RollupState, UsageEvent
 
 
 def admin(username="owner"):
-    return as_user(username, groups="fiberline-admins")
+    return as_user(username, groups="dakiya-admins")
 
 
 class UsageTestBase(ApiTestBase):
@@ -146,7 +146,7 @@ class DashboardTests(UsageTestBase):
         return self.client.get(f"/api/analytics/{query}", headers=who or admin())
 
     def test_admins_only(self):
-        self.assertEqual(self.get_dashboard(as_user("editor", groups="fiberline-editors")).status_code, 403)
+        self.assertEqual(self.get_dashboard(as_user("editor", groups="dakiya-editors")).status_code, 403)
         self.assertIn(self.client.get("/api/analytics/").status_code, (401, 403))
 
     def test_not_ready_before_the_first_run(self):

@@ -1,4 +1,4 @@
-"""Re-encrypts every stored secret with the current FIBERLINE_ENCRYPTION_KEY.
+"""Re-encrypts every stored secret with the current DAKIYA_ENCRYPTION_KEY.
 
     python manage.py rotate_encryption_key          re-encrypt everything
     python manage.py rotate_encryption_key --check  only verify every value can be decrypted

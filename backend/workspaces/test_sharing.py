@@ -7,7 +7,7 @@ from .models import CollectionMember, Role, WorkspaceMember
 from .test_api import ApiTestBase
 
 
-@override_settings(FIBERLINE_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
+@override_settings(DAKIYA_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
 class SharingTests(ApiTestBase):
     def setUp(self):
         super().setUp()

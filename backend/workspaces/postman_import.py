@@ -1,4 +1,4 @@
-"""Import Postman workspaces into Fiberline.
+"""Import Postman workspaces into Dakiya.
 
 Input is a folder written by `tools/postman_pull.py`:
 
@@ -8,7 +8,7 @@ Input is a folder written by `tools/postman_pull.py`:
     <dir>/<workspace folder>/globals.json          optional, Postman globals export
 
 Each Postman id is kept in `import_source_id`, so running the import again skips what exists.
-Anything Fiberline cannot represent (scripts, OAuth2 and other auth types, GraphQL
+Anything Dakiya cannot represent (scripts, OAuth2 and other auth types, GraphQL
 mode, ...) is dropped and counted in the report. Nothing here logs variable or auth values.
 """
 
@@ -61,7 +61,7 @@ class Report:
 
 
 def _rows(items, *, with_type=False):
-    """Postman key/value list -> Fiberline rows. Disabled rows are kept, switched off."""
+    """Postman key/value list -> Dakiya rows. Disabled rows are kept, switched off."""
     rows = []
     for item in items or []:
         if not isinstance(item, dict) or item.get("key") is None:
@@ -90,7 +90,7 @@ def _auth_values(auth, kind):
 
 
 def _split_url(url):
-    """Return (url without query string, param rows). Params live apart from the URL in Fiberline."""
+    """Return (url without query string, param rows). Params live apart from the URL in Dakiya."""
     if isinstance(url, str):
         raw, query = url, None
     elif isinstance(url, dict):
@@ -116,7 +116,7 @@ def _body(request_body, headers, report, where):
     if mode == "raw":
         language = (((request_body.get("options") or {}).get("raw") or {}).get("language")) or "text"
         content_type = RAW_CONTENT_TYPES.get(language)
-        # Postman sends JSON bodies with Content-Type set for you; Fiberline defaults to JSON too.
+        # Postman sends JSON bodies with Content-Type set for you; Dakiya defaults to JSON too.
         if content_type and not any(h["key"].lower() == "content-type" for h in headers):
             headers.append({"key": "Content-Type", "value": content_type, "enabled": True})
         raw = request_body.get("raw") or ""
@@ -174,7 +174,7 @@ def _auth(auth, headers, params, report, where):
             report.counts["apikey_as_row"] += 1
         return AuthType.NONE, {}
     report.counts[f"auth_dropped_{kind}"] += 1
-    report.warn(f"{where}: '{kind}' auth is not supported; set it again in Fiberline.")
+    report.warn(f"{where}: '{kind}' auth is not supported; set it again in Dakiya.")
     return AuthType.NONE, {}
 
 
@@ -236,7 +236,7 @@ class _CollectionImporter:
             report.counts["scripts_dropped"] += 1
         if _has_dynamic_variable(url, body_raw, json.dumps(headers)):
             report.counts["dynamic_variables"] += 1
-            report.warn(f"{where}: uses a Postman dynamic variable ({{{{$...}}}}); Fiberline does not fill it.")
+            report.warn(f"{where}: uses a Postman dynamic variable ({{{{$...}}}}); Dakiya does not fill it.")
         created = ApiRequest.objects.create(
             collection=self.collection,
             folder=folder,

@@ -1,13 +1,13 @@
-"""The user directory (OpenLDAP), as Fiberline manages it.
+"""The user directory (OpenLDAP), as Dakiya manages it.
 
 Users are inetOrgPerson entries in ou=users. A user's role is kept in two places on purpose:
 
 - ``employeeType`` holds the role (admin, editor, viewer or beta), also while the user is disabled;
-- membership of the matching ``fiberline-<role>s`` group is what lets the user in, because
+- membership of the matching ``dakiya-<role>s`` group is what lets the user in, because
   Authelia's access rules require one of these groups. A disabled user is in no role group.
 
-The backend binds as cn=fiberline-backend, which may write only ou=users and ou=groups
-(see fiberline-iac/scripts/ldap-admin.sh). Passwords are stored as salted SHA hashes, the
+The backend binds as cn=dakiya-backend, which may write only ou=users and ou=groups
+(see dakiya-infra/scripts/ldap-admin.sh). Passwords are stored as salted SHA hashes, the
 same scheme slappasswd uses, and are never logged or returned except a new temporary one.
 """
 
@@ -27,10 +27,10 @@ from ldap3.utils.hashed import hashed
 
 ROLES = ("admin", "editor", "viewer", "beta")
 ROLE_GROUPS = {
-    "admin": "fiberline-admins",
-    "editor": "fiberline-editors",
-    "viewer": "fiberline-viewers",
-    "beta": "fiberline-beta-testers",
+    "admin": "dakiya-admins",
+    "editor": "dakiya-editors",
+    "viewer": "dakiya-viewers",
+    "beta": "dakiya-beta-testers",
 }
 TIMEOUT_SECONDS = 10
 
@@ -68,7 +68,7 @@ def generate_password(length: int = 16) -> str:
 
 def get_directory():
     """The configured directory. Tests swap in an in-memory one through settings."""
-    return import_string(settings.FIBERLINE_DIRECTORY_CLASS)()
+    return import_string(settings.DAKIYA_DIRECTORY_CLASS)()
 
 
 class LdapDirectory:

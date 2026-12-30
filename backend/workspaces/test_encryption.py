@@ -66,36 +66,36 @@ class EncryptionAtRestTests(TestCase):
         self.assertEqual(Variable.objects.filter(collection=self.collection).first().value, "visible")
         self.assertTrue(raw("workspaces_variable", "value", v.id).startswith(PREFIX))
 
-    @override_settings(FIBERLINE_ENCRYPTION_KEY=KEY_A, FIBERLINE_ENCRYPTION_OLD_KEYS=[])
+    @override_settings(DAKIYA_ENCRYPTION_KEY=KEY_A, DAKIYA_ENCRYPTION_OLD_KEYS=[])
     def test_wrong_key_fails_loudly(self):
         token = encrypt("x")
-        with override_settings(FIBERLINE_ENCRYPTION_KEY=KEY_B):
+        with override_settings(DAKIYA_ENCRYPTION_KEY=KEY_B):
             with self.assertRaises(DecryptionError):
                 decrypt(token)
 
-    @override_settings(FIBERLINE_ENCRYPTION_KEY="short")
+    @override_settings(DAKIYA_ENCRYPTION_KEY="short")
     def test_short_key_is_refused(self):
         with self.assertRaises(RuntimeError):
             encrypt("x")
 
     def test_rotation_re_encrypts_with_the_new_key(self):
-        with override_settings(FIBERLINE_ENCRYPTION_KEY=KEY_A, FIBERLINE_ENCRYPTION_OLD_KEYS=[]):
+        with override_settings(DAKIYA_ENCRYPTION_KEY=KEY_A, DAKIYA_ENCRYPTION_OLD_KEYS=[]):
             v = Variable.objects.create(collection=self.collection, key="k", value="rotate me")
             r = ApiRequest.objects.create(
                 collection=self.collection, name="R", method="GET", url="https://x", auth_config={"token": "t"}
             )
-        with override_settings(FIBERLINE_ENCRYPTION_KEY=KEY_B, FIBERLINE_ENCRYPTION_OLD_KEYS=[KEY_A]):
+        with override_settings(DAKIYA_ENCRYPTION_KEY=KEY_B, DAKIYA_ENCRYPTION_OLD_KEYS=[KEY_A]):
             out = StringIO()
             call_command("rotate_encryption_key", stdout=out)
             self.assertIn("Variable.value: 1 re-encrypted", out.getvalue())
-        with override_settings(FIBERLINE_ENCRYPTION_KEY=KEY_B, FIBERLINE_ENCRYPTION_OLD_KEYS=[]):
+        with override_settings(DAKIYA_ENCRYPTION_KEY=KEY_B, DAKIYA_ENCRYPTION_OLD_KEYS=[]):
             self.assertEqual(Variable.objects.get(id=v.id).value, "rotate me")
             self.assertEqual(ApiRequest.objects.get(id=r.id).auth_config, {"token": "t"})
             call_command("rotate_encryption_key", "--check", stdout=StringIO())
 
     def test_check_reports_undecryptable_values(self):
-        with override_settings(FIBERLINE_ENCRYPTION_KEY=KEY_A, FIBERLINE_ENCRYPTION_OLD_KEYS=[]):
+        with override_settings(DAKIYA_ENCRYPTION_KEY=KEY_A, DAKIYA_ENCRYPTION_OLD_KEYS=[]):
             Variable.objects.create(collection=self.collection, key="k", value="v")
-        with override_settings(FIBERLINE_ENCRYPTION_KEY=KEY_B, FIBERLINE_ENCRYPTION_OLD_KEYS=[]):
+        with override_settings(DAKIYA_ENCRYPTION_KEY=KEY_B, DAKIYA_ENCRYPTION_OLD_KEYS=[]):
             with self.assertRaises(CommandError):
                 call_command("rotate_encryption_key", "--check", stdout=StringIO())

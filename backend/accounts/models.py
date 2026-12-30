@@ -4,7 +4,7 @@ from django.db import models
 
 
 class User(AbstractUser):
-    """Fiberline user.
+    """Dakiya user.
 
     A custom user model from the start, so fields can be added later without a painful
     migration. Sign-in is handled by Authelia (LDAP). Global roles come from LDAP groups.
@@ -15,7 +15,7 @@ class User(AbstractUser):
     # Set when an admin creates the account or resets its password: the generated password must be
     # replaced before anything else (see authentication.py). Cleared when the user changes it.
     must_change_password = models.BooleanField(default=False)
-    # Member of fiberline-beta-testers (an outside tester, for example app-store reviewers). Set from
+    # Member of dakiya-beta-testers (an outside tester, for example app-store reviewers). Set from
     # the directory on every request. Beta testers never see company workspaces or people.
     is_beta = models.BooleanField(default=False)
 

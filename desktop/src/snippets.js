@@ -212,7 +212,7 @@
     const out = [`${r.method} ${target} HTTP/1.1`];
     if (u) out.push(`Host: ${u.host}`);
     for (const h of r.headers) out.push(`${h.key}: ${h.value}`);
-    const boundary = "----FiberlineBoundary7MA4YWxkTrZu0gW";
+    const boundary = "----DakiyaBoundary7MA4YWxkTrZu0gW";
     if (r.form) {
       out.push(`Content-Type: multipart/form-data; boundary=${boundary}`, "");
       for (const f of r.form) {
@@ -707,5 +707,5 @@
 
   const api = { LANGUAGES, generate, normalise, stripJsonComments, isJsonType, highlight };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else root.FiberlineSnippets = api;
+  else root.DakiyaSnippets = api;
 })(typeof window !== "undefined" ? window : this);

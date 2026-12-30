@@ -26,7 +26,7 @@ TOP = 10
 
 
 class IsAnalyticsAdmin(BasePermission):
-    message = "Only Fiberline admins can see analytics."
+    message = "Only Dakiya admins can see analytics."
 
     def has_permission(self, request, view):
         return ADMIN_GROUP in getattr(request.user, "directory_groups", [])

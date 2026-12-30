@@ -5,7 +5,7 @@ from .models import AuditEntry, User
 
 
 @admin.register(User)
-class FiberlineUserAdmin(UserAdmin):
+class DakiyaUserAdmin(UserAdmin):
     list_display = ("username", "email", "first_name", "last_name", "is_staff", "is_active")
 
 

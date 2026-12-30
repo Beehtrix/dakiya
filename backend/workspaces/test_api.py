@@ -58,7 +58,7 @@ class AuthTests(ApiTestBase):
 
     def test_header_auth_creates_user_and_sets_admin_flag(self):
         response = self.client.get(
-            "/api/me/", headers=as_user("newcomer", groups="fiberline-admins,fiberline-editors")
+            "/api/me/", headers=as_user("newcomer", groups="dakiya-admins,dakiya-editors")
         )
         self.assertEqual(response.status_code, 200)
         data = response.json()

@@ -1,6 +1,6 @@
-# fiberline-backend
+# dakiya-backend
 
-Django API for Fiberline. Runs in Docker behind Caddy and Authelia (see [fiberline-iac](../fiberline-iac)).
+Django API for Dakiya. Runs in Docker behind a reverse proxy and Authelia (LDAP/forward-auth).
 
 ## Stack
 
@@ -25,7 +25,7 @@ Django API for Fiberline. Runs in Docker behind Caddy and Authelia (see [fiberli
 
 ## Local development
 
-Requires Python 3.12 and a running MariaDB, or the full stack from `fiberline-iac`.
+Requires Python 3.12, MariaDB 11.4, and Redis.
 
 ```powershell
 python -m venv .venv
@@ -39,18 +39,12 @@ python manage.py runserver
 
 Without `DJANGO_DEBUG=1`, the app refuses to start unless `DJANGO_SECRET_KEY` is set.
 
-Run the tests against MariaDB through Docker (the same setup as production):
-
-```bash
-cd ../fiberline-iac
-scripts/up.sh
-docker compose run --rm --no-deps backend python manage.py test
-```
+Run the tests against MariaDB via Docker (or let GitHub Actions run them automatically via `.github/workflows/ci.yml`).
 
 ## Container
 
 ```bash
-docker build -t fiberline-backend:local .
+docker build -t dakiya-backend:local .
 ```
 
 The container runs migrations, then starts gunicorn on port 8000. It runs as a non-root user.
@@ -63,4 +57,4 @@ The container runs migrations, then starts gunicorn on port 8000. It runs as a n
 
 ## Usage analytics
 
-`analytics/` powers the admin dashboard (`GET /api/analytics/`, admins only). The app reports each sent request to `POST /api/usage/send/` (ids, method, status class; no URLs or bodies). `manage.py rollup_usage` summarises events into `HourlyUsage` and is run hourly by the `scheduler` service in `fiberline-iac`. Raw events are kept 90 days. Tests: `python manage.py test analytics`.
+`analytics/` powers the admin dashboard (`GET /api/analytics/`, admins only). The app reports each sent request to `POST /api/usage/send/` (ids, method, status class; no URLs or bodies). `manage.py rollup_usage` summarises events into `HourlyUsage` (schedule it hourly via cron or a container scheduler). Raw events are kept 90 days. Tests: `python manage.py test analytics`.

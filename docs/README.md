@@ -1,10 +1,7 @@
-# fiberline-docs
+# dakiya-docs
 
-Documentation for Fiberline. README files only for now.
+Documentation for Dakiya.
 
-## Contents
-
-- Product overview: see the root [README](../README.md) and [CLAUDE.md](../CLAUDE.md).
-- Project status and decisions: see [HANDOFF.md](../HANDOFF.md).
-
-Add more docs as plain Markdown files in this folder when there is something to document.
+- Overview and quick start: see the root [README](../README.md).
+- Desktop client notes: see [desktop/README.md](../desktop/README.md).
+- Backend API notes: see [backend/README.md](../backend/README.md).

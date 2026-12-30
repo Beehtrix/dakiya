@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Fiberline",
+  "productName": "Dakiya",
   "version": "0.1.10",
-  "identifier": "com.fiberline.desktop",
+  "identifier": "com.dakiya.desktop",
   "build": {
     "frontendDist": "../src"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Fiberline",
+        "title": "Dakiya",
         "width": 1280,
         "height": 820,
         "minWidth": 960,
@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: http://flpreview.localhost; frame-src http://flpreview.localhost; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: http://dkpreview.localhost; frame-src http://dkpreview.localhost; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {
@@ -39,13 +39,13 @@
         "type": "downloadBootstrapper"
       }
     },
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": false
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA0QTQ3MEQ5QzkyNDE4RUUKUldUdUdDVEoyWENrQkFwYVlkc2JSa2Nqek9XWFJDalFsTHZZOHlHU3h3MWRaTkgzQTdpMll0RloK",
+      "pubkey": "",
       "endpoints": [
-        "https://gitlab.com/fiberline/fiberline-downloads/-/releases/permalink/latest/downloads/latest.json"
+        "https://github.com/aria-dev/dakiya/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

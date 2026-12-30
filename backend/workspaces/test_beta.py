@@ -11,14 +11,14 @@ from .test_api import ApiTestBase
 from .views import BETA_WORKSPACE_LIMIT
 
 User = get_user_model()
-BETA = "fiberline-beta-testers"
+BETA = "dakiya-beta-testers"
 
 
 def beta_headers(username):
     return {"Remote-User": username, "Remote-Groups": BETA, "Remote-Email": f"{username}@example.org"}
 
 
-@override_settings(FIBERLINE_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
+@override_settings(DAKIYA_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
 class BetaTesterTests(ApiTestBase):
     def setUp(self):
         super().setUp()
@@ -45,7 +45,7 @@ class BetaTesterTests(ApiTestBase):
     def test_group_sets_flag_and_hides_other_groups(self):
         data = self.client.get(
             "/api/me/",
-            headers={**beta_headers("mixed"), "Remote-Groups": f"fiberline-admins,{BETA}"},
+            headers={**beta_headers("mixed"), "Remote-Groups": f"dakiya-admins,{BETA}"},
         ).json()
         self.assertTrue(data["is_beta"])
         self.assertFalse(data["is_admin"])
@@ -55,11 +55,11 @@ class BetaTesterTests(ApiTestBase):
         self.assertFalse(user.is_staff)
 
     def test_leaving_the_group_clears_the_flag(self):
-        self.client.get("/api/me/", headers={"Remote-User": "tester", "Remote-Groups": "fiberline-viewers"})
+        self.client.get("/api/me/", headers={"Remote-User": "tester", "Remote-Groups": "dakiya-viewers"})
         self.assertFalse(User.objects.get(username="tester").is_beta)
 
     def test_beta_cannot_use_admin_pages_even_with_the_admin_group(self):
-        headers = {**beta_headers("mixed"), "Remote-Groups": f"fiberline-admins,{BETA}"}
+        headers = {**beta_headers("mixed"), "Remote-Groups": f"dakiya-admins,{BETA}"}
         self.assertEqual(self.client.get("/api/admin/users/", headers=headers).status_code, 403)
         self.assertEqual(self.client.get("/api/analytics/", headers=headers).status_code, 403)
         self.assertEqual(self.client.get("/api/admin/audit/", headers=headers).status_code, 403)

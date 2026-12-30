@@ -9,7 +9,7 @@ User = get_user_model()
 URL = "/api/admin/users/import/"
 
 
-@override_settings(FIBERLINE_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
+@override_settings(DAKIYA_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
 class ImportUsersTests(APITestCase):
     def setUp(self):
         FakeDirectory.users = {}
@@ -66,7 +66,7 @@ class ImportUsersTests(APITestCase):
         self.assertIn("belongs to ravi", r.data["errors"][0]["messages"][0])
 
 
-@override_settings(FIBERLINE_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
+@override_settings(DAKIYA_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
 class ForcedPasswordChangeTests(APITestCase):
     def setUp(self):
         FakeDirectory.users = {}
@@ -80,7 +80,7 @@ class ForcedPasswordChangeTests(APITestCase):
             headers=ADMIN,
         )
         temp = r.data["temporary_password"]
-        neha = headers("neha", "fiberline-editors")
+        neha = headers("neha", "dakiya-editors")
         me = self.client.get("/api/me/", headers=neha)
         self.assertTrue(me.data["must_change_password"])
         blocked = self.client.get("/api/workspaces/", headers=neha)

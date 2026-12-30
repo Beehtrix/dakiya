@@ -1,6 +1,6 @@
 """Users and roles: the admin page's API, and changing one's own password.
 
-Only members of fiberline-admins (from Authelia's Remote-Groups header) may use the admin
+Only members of dakiya-admins (from Authelia's Remote-Groups header) may use the admin
 endpoints. Every change is written to AuditEntry. Passwords are never stored or logged here:
 a new temporary password is returned once, to the admin who asked for it.
 """
@@ -67,7 +67,7 @@ def call_directory(method, *args, **kwargs):
 
 
 class IsDirectoryAdmin(BasePermission):
-    message = "Only Fiberline admins can manage users."
+    message = "Only Dakiya admins can manage users."
 
     def has_permission(self, request, view):
         groups = getattr(request.user, "directory_groups", [])
@@ -92,7 +92,7 @@ def sync_local_user(username, *, role, active):
 
 
 def require_password_change(du):
-    """The user must replace the password an admin was just given before using Fiberline."""
+    """The user must replace the password an admin was just given before using Dakiya."""
     user, _ = User.objects.get_or_create(username=du.username, defaults={"email": du.email})
     if not user.must_change_password:
         user.must_change_password = True
@@ -167,7 +167,7 @@ def guard_admin_change(request, current, *, role=None, active=None, deleting=Fal
     if loses_admin:
         admins = [u for u in call_directory(get_directory().list_users) if u.role == "admin" and u.active]
         if len(admins) <= 1:
-            raise ValidationError({"detail": "Fiberline needs at least one active admin."})
+            raise ValidationError({"detail": "Dakiya needs at least one active admin."})
 
 
 # ---------- views ----------

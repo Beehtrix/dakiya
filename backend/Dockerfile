@@ -15,7 +15,7 @@ RUN pip install -r requirements.txt
 
 COPY . .
 # Build-only key so collectstatic can load settings. Runtime uses DJANGO_SECRET_KEY from the environment.
-RUN DJANGO_SECRET_KEY=build-only FIBERLINE_ENCRYPTION_KEY=build-only-not-used-for-any-data-000 python manage.py collectstatic --noinput
+RUN DJANGO_SECRET_KEY=build-only DAKIYA_ENCRYPTION_KEY=build-only-not-used-for-any-data-000 python manage.py collectstatic --noinput
 
 USER app
 EXPOSE 8000

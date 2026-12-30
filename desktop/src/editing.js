@@ -54,7 +54,7 @@
 
   // ----- JSON check -----
   //
-  // Finds the first error in a JSON body, allowing what Fiberline allows: // and /* */ comments
+  // Finds the first error in a JSON body, allowing what Dakiya allows: // and /* */ comments
   // (removed before sending) and {{variables}} in place of a value. By default only text that
   // starts with { or [ is checked; with { always: true } (the body is sent as JSON) any text is.
   // Returns null or { start, end, message } with offsets into the text.
@@ -226,5 +226,5 @@
 
   const api = { lineRange, toggleComment, jsonLint };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-  else root.FiberlineEditing = api;
+  else root.DakiyaEditing = api;
 })(typeof window !== "undefined" ? window : this);
