@@ -1339,6 +1339,90 @@ async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Re
     app.restart()
 }
 
+#[cfg(target_os = "macos")]
+fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_decorations(true);
+        let _ = win.set_title_bar_style(tauri::TitleBarStyle::Overlay);
+        let _ = win.set_title("");
+    }
+
+    let check_updates = MenuItemBuilder::with_id("app.check_updates", "Check for Updates…").build(app)?;
+    let cert_exc = MenuItemBuilder::with_id("app.tls_exceptions", "Certificate Exceptions…").build(app)?;
+    let sign_out = MenuItemBuilder::with_id("app.sign_out", "Sign Out").build(app)?;
+    let app_menu = SubmenuBuilder::new(app, "Dakiya")
+        .item(&PredefinedMenuItem::about(app, Some("About Dakiya"), None)?)
+        .separator()
+        .item(&check_updates)
+        .item(&cert_exc)
+        .separator()
+        .item(&sign_out)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, None)?)
+        .item(&PredefinedMenuItem::hide_others(app, None)?)
+        .item(&PredefinedMenuItem::show_all(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::quit(app, None)?)
+        .build()?;
+
+    let file_menu = SubmenuBuilder::new(app, "File")
+        .item(&MenuItemBuilder::with_id("file.new_request", "New Request").accelerator("CmdOrCtrl+N").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.new_folder", "New Folder").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.new_collection", "New Collection").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("file.new_environment", "New Environment").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.new_workspace", "New Workspace…").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("file.all_workspaces", "All Workspaces").build(app)?)
+        .item(&MenuItemBuilder::with_id("file.environments", "Environments and Variables").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("file.close_tab", "Close Tab").accelerator("CmdOrCtrl+W").build(app)?)
+        .item(&PredefinedMenuItem::close_window(app, None)?)
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        .item(&PredefinedMenuItem::undo(app, None)?)
+        .item(&PredefinedMenuItem::redo(app, None)?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, None)?)
+        .item(&PredefinedMenuItem::copy(app, None)?)
+        .item(&PredefinedMenuItem::paste(app, None)?)
+        .item(&PredefinedMenuItem::select_all(app, None)?)
+        .build()?;
+
+    let view_menu = SubmenuBuilder::new(app, "View")
+        .item(&MenuItemBuilder::with_id("view.sidebar", "Toggle Sidebar").accelerator("CmdOrCtrl+B").build(app)?)
+        .item(&MenuItemBuilder::with_id("view.snippets", "Toggle Code Snippets").build(app)?)
+        .item(&MenuItemBuilder::with_id("view.console", "Toggle Console").accelerator("CmdOrCtrl+Alt+C").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("theme.light", "Light Theme").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme.dark", "Dark Theme").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme.system", "Use System Theme").build(app)?)
+        .item(&MenuItemBuilder::with_id("theme.picker", "Colour Themes…").build(app)?)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, None)?)
+        .build()?;
+
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .item(&PredefinedMenuItem::minimize(app, None)?)
+        .item(&PredefinedMenuItem::maximize(app, Some("Zoom"))?)
+        .separator()
+        .item(&PredefinedMenuItem::bring_all_to_front(app, None)?)
+        .build()?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&app_menu)
+        .item(&file_menu)
+        .item(&edit_menu)
+        .item(&view_menu)
+        .item(&window_menu)
+        .build()?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
 fn main() {
     let api_base = env_url("DAKIYA_API_URL", option_env!("DAKIYA_API_URL").unwrap_or("https://api.dakiya.localhost"));
     let state = AppState {
@@ -1369,7 +1453,18 @@ fn main() {
                 *guard = instance;
                 drop(guard);
             }
+            #[cfg(target_os = "macos")]
+            setup_macos_chrome(app)?;
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::Emitter;
+                let _ = app.emit("menu-action", event.id().as_ref());
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
         })
         .invoke_handler(tauri::generate_handler![
             enter_local_mode,

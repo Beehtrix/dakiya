@@ -5873,7 +5873,7 @@
     const set = rowSelection(scope);
     if (e.shiftKey && ROWSEL.anchor !== null && ids.includes(ROWSEL.anchor)) {
       const [a, b] = [ids.indexOf(ROWSEL.anchor), ids.indexOf(id)].sort((x, y) => x - y);
-      if (!e.ctrlKey) set.clear();
+      if (!e.ctrlKey && !e.metaKey) set.clear();
       ids.slice(a, b + 1).forEach((x) => set.add(x));
     } else if (e.ctrlKey || e.metaKey) {
       if (set.has(id)) set.delete(id);
@@ -7992,6 +7992,37 @@
   // ---------- Startup ----------
 
   function init() {
+    const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+    if (isMac) document.documentElement.classList.add("platform-mac");
+    if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+      window.__TAURI__.event.listen("menu-action", (event) => {
+        const id = event.payload;
+        if (id === "app.check_updates") run(() => checkForUpdates(true));
+        else if (id === "app.tls_exceptions") openTlsExceptions();
+        else if (id === "app.sign_out" && S.me) run(signOut);
+        else if (id === "file.new_request" && S.me) run(() => newRequest());
+        else if (id === "file.new_folder" && S.me) run(() => newFolder());
+        else if (id === "file.new_collection" && S.me) run(newCollection);
+        else if (id === "file.new_environment" && S.me && S.workspace) {
+          run(async () => {
+            await openEnvironmentsPage();
+            await newEnvironment();
+          });
+        } else if (id === "file.new_workspace" && S.me) promptCreateWorkspace();
+        else if (id === "file.all_workspaces" && S.me) run(openAllWorkspaces);
+        else if (id === "file.environments" && S.me && S.workspace) run(() => openEnvironmentsPage());
+        else if (id === "file.close_tab" && S.me) {
+          const tabId = activeTabId();
+          if (tabId) run(() => closeTab(tabId));
+        } else if (id === "view.sidebar" && S.me) toggleSidebar();
+        else if (id === "view.snippets" && S.me) setSnippetOpen(!SNIP.open);
+        else if (id === "view.console" && S.me) toggleConsole();
+        else if (id === "theme.light") setTheme("light");
+        else if (id === "theme.dark") setTheme("dark");
+        else if (id === "theme.system") setTheme("system");
+        else if (id === "theme.picker") openThemePicker();
+      });
+    }
     $("login-form").onsubmit = (e) => {
       e.preventDefault();
       const button = $("login-btn");
@@ -8060,7 +8091,7 @@
     document.addEventListener("keydown", (e) => {
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key === "Enter") run(send);
-      if (mod && e.altKey && e.key.toLowerCase() === "c" && S.me) {
+      if (mod && e.altKey && e.code === "KeyC" && S.me) {
         e.preventDefault();
         toggleConsole();
       }
@@ -8084,6 +8115,10 @@
       if (e.ctrlKey && e.key === "Tab" && S.me && (S.page === "request" || pageTabOf(S.page))) {
         e.preventDefault();
         cycleTab(e.shiftKey ? -1 : 1);
+      }
+      if (e.metaKey && e.shiftKey && (e.key === "[" || e.key === "]") && S.me && (S.page === "request" || pageTabOf(S.page))) {
+        e.preventDefault();
+        cycleTab(e.key === "[" ? -1 : 1);
       }
     });
 

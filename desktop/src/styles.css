@@ -805,6 +805,10 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   -webkit-user-select: none;
 }
 .titlebar-brand { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+html.platform-mac .titlebar { padding-left: 78px; }
+html.platform-mac #app-menu-btn,
+html.platform-mac .window-controls { display: none; }
+html.platform-mac .avatar-btn { margin-right: 10px; }
 .titlebar-brand .workspace-icon { width: 18px; height: 18px; font-size: 10px; }
 .titlebar-fill { flex: 1; align-self: stretch; }
 .avatar-btn {
