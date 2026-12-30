@@ -50,6 +50,7 @@ fn is_binary_body(content_type: &str, bytes: &[u8]) -> bool {
 // ---------- Shared types ----------
 
 mod local;
+mod mcp;
 
 #[derive(Serialize, Deserialize, Clone)]
 struct KeyValue {
@@ -80,6 +81,9 @@ struct AppState {
     local_mode: Mutex<bool>,
     /// In-memory local store, persisted to `<data_dir>/local-data.json`.
     local_store: Mutex<Option<local::LocalStore>>,
+    /// Built-in opt-in local MCP server (127.0.0.1 loopback JSON-RPC 2.0).
+    mcp_server: Arc<mcp::McpServer>,
+    mcp_config: Mutex<mcp::McpConfig>,
 }
 
 fn ensure_local_store<'a>(state: &'a AppState) -> Result<std::sync::MutexGuard<'a, Option<local::LocalStore>>, String> {
@@ -1469,6 +1473,171 @@ async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Re
     app.restart()
 }
 
+struct AppMcpBackend {
+    app: tauri::AppHandle,
+}
+
+impl mcp::McpBackend for AppMcpBackend {
+    fn api(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        let state = self.app.state::<AppState>();
+        let method_upper = method.trim().to_ascii_uppercase();
+        if !ALLOWED_METHODS.contains(&method_upper.as_str()) {
+            return Err(format!("Unsupported method: {method_upper}"));
+        }
+        if *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? {
+            let mut guard = ensure_local_store(&state)?;
+            let store = guard.as_mut().expect("local store initialized");
+            let (res, dirty) = store.handle(&method_upper, path, body);
+            if dirty {
+                let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+                store.save(dir.as_deref())?;
+            }
+            return res;
+        }
+        let url = validate_api_url(&state.api_base, path)?;
+        let req_method = reqwest::Method::from_bytes(method_upper.as_bytes()).map_err(|e| format!("Invalid method: {e}"))?;
+        let client = current_client(&state)?;
+        let resp_text = tauri::async_runtime::block_on(async move {
+            let mut req = client.request(req_method, url);
+            if let Some(b) = body {
+                req = req.json(&b);
+            }
+            let resp = req.send().await.map_err(|e| format!("Could not reach the API: {e}"))?;
+            let status = resp.status().as_u16();
+            let text = resp.text().await.map_err(|e| format!("Could not read API response: {e}"))?;
+            if status == 401 {
+                return Err("Your session has expired. Sign in again.".to_string());
+            }
+            if status >= 400 {
+                return Err(error_message(status, &text));
+            }
+            Ok::<String, String>(text)
+        })?;
+        if resp_text.trim().is_empty() {
+            Ok(Value::Null)
+        } else {
+            serde_json::from_str(&resp_text).map_err(|e| format!("Invalid JSON from API: {e}"))
+        }
+    }
+
+    fn send_http(&self, method: &str, url: &str, headers: Vec<(String, String)>, body: Option<String>) -> Result<Value, String> {
+        let req_method = reqwest::Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
+            .map_err(|e| format!("Invalid HTTP method: {e}"))?;
+        let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL: {e}"))?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err("Only http:// and https:// URLs are allowed.".to_string());
+        }
+        let started = std::time::Instant::now();
+        let client = reqwest::Client::builder()
+            .connect_timeout(SEND_CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+            .build()
+            .map_err(|e| format!("Could not create HTTP client: {e}"))?;
+        tauri::async_runtime::block_on(async move {
+            let mut req = client.request(req_method, parsed);
+            for (k, v) in headers {
+                if let (Ok(name), Ok(val)) = (
+                    reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                    reqwest::header::HeaderValue::from_str(&v),
+                ) {
+                    req = req.header(name, val);
+                }
+            }
+            if let Some(b) = body {
+                req = req.body(b);
+            }
+            let mut resp = req.send().await.map_err(|e| format!("Request failed: {e}"))?;
+            let status = resp.status().as_u16();
+            let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
+            let resp_headers: Vec<Value> = resp
+                .headers()
+                .iter()
+                .map(|(k, v)| serde_json::json!({ "key": k.as_str(), "value": v.to_str().unwrap_or("") }))
+                .collect();
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Failed reading body: {e}"))? {
+                if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                    return Err(format!("Response exceeded {} MB limit.", MAX_RESPONSE_BYTES / (1024 * 1024)));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            Ok(serde_json::json!({
+                "status": status,
+                "status_text": status_text,
+                "headers": resp_headers,
+                "body": text,
+                "size_bytes": buf.len(),
+                "duration_ms": duration_ms,
+            }))
+        })
+    }
+
+    fn log_console(&self, method: &str, url: &str, status: Option<u16>, note: &str) {
+        eprintln!("[MCP] {method} {url} status={status:?} {note}");
+    }
+}
+
+fn sync_mcp_server(app: &tauri::AppHandle, state: &AppState, cfg: &mcp::McpConfig) {
+    if cfg.enabled {
+        let backend: Arc<dyn mcp::McpBackend> = Arc::new(AppMcpBackend { app: app.clone() });
+        let _ = state.mcp_server.start(cfg.clone(), backend);
+    } else {
+        state.mcp_server.stop();
+    }
+}
+
+#[tauri::command]
+fn mcp_status(state: State<'_, AppState>) -> Result<mcp::McpStatus, String> {
+    let cfg = state.mcp_config.lock().map_err(|_| "MCP config lock failed.".to_string())?.clone();
+    Ok(state.mcp_server.status(&cfg))
+}
+
+#[tauri::command]
+fn mcp_update_config(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    port: u16,
+    allow_write: bool,
+    allow_send: bool,
+) -> Result<mcp::McpStatus, String> {
+    if port < 1024 {
+        return Err("Choose a port between 1024 and 65535.".to_string());
+    }
+    let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+    let cfg = {
+        let mut guard = state.mcp_config.lock().map_err(|_| "MCP config lock failed.".to_string())?;
+        guard.enabled = enabled;
+        guard.port = port;
+        guard.allow_write = allow_write;
+        guard.allow_send = allow_send;
+        if guard.token.trim().is_empty() {
+            guard.token = mcp::generate_token();
+        }
+        mcp::save_config(dir.as_deref(), &guard)?;
+        guard.clone()
+    };
+    sync_mcp_server(&app, &state, &cfg);
+    Ok(state.mcp_server.status(&cfg))
+}
+
+#[tauri::command]
+fn mcp_rotate_token(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<mcp::McpStatus, String> {
+    let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+    let cfg = {
+        let mut guard = state.mcp_config.lock().map_err(|_| "MCP config lock failed.".to_string())?;
+        guard.token = mcp::generate_token();
+        mcp::save_config(dir.as_deref(), &guard)?;
+        guard.clone()
+    };
+    if cfg.enabled {
+        sync_mcp_server(&app, &state, &cfg);
+    }
+    Ok(state.mcp_server.status(&cfg))
+}
+
 #[cfg(target_os = "macos")]
 fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -1479,12 +1648,14 @@ fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
         let _ = win.set_title("");
     }
 
+    let mcp_item = MenuItemBuilder::with_id("app.mcp", "MCP Server…").build(app)?;
     let check_updates = MenuItemBuilder::with_id("app.check_updates", "Check for Updates…").build(app)?;
     let cert_exc = MenuItemBuilder::with_id("app.tls_exceptions", "Certificate Exceptions…").build(app)?;
     let sign_out = MenuItemBuilder::with_id("app.sign_out", "Sign Out").build(app)?;
     let app_menu = SubmenuBuilder::new(app, "Dakiya")
         .item(&PredefinedMenuItem::about(app, Some("About Dakiya"), None)?)
         .separator()
+        .item(&mcp_item)
         .item(&check_updates)
         .item(&cert_exc)
         .separator()
@@ -1567,6 +1738,8 @@ fn main() {
         previews: Mutex::new(PreviewStore::default()),
         local_mode: Mutex::new(std::env::var("DAKIYA_LOCAL").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))),
         local_store: Mutex::new(None),
+        mcp_server: Arc::new(mcp::McpServer::new()),
+        mcp_config: Mutex::new(mcp::McpConfig::default()),
     };
 
     tauri::Builder::default()
@@ -1579,6 +1752,12 @@ fn main() {
                 let instance = claim_slot(&dir);
                 let state = app.state::<AppState>();
                 *state.data_dir.lock().expect("data dir lock") = Some(dir.clone());
+                let cfg = mcp::load_config(Some(&dir));
+                *state.mcp_config.lock().expect("mcp config lock") = cfg.clone();
+                if cfg.enabled {
+                    let backend: Arc<dyn mcp::McpBackend> = Arc::new(AppMcpBackend { app: app.handle().clone() });
+                    let _ = state.mcp_server.start(cfg, backend);
+                }
                 let mut guard = state.instance.lock().expect("instance lock");
                 *guard = instance;
                 drop(guard);
@@ -1612,7 +1791,10 @@ fn main() {
             save_binary_file,
             preview_store,
             check_update,
-            install_update
+            install_update,
+            mcp_status,
+            mcp_update_config,
+            mcp_rotate_token
         ])
         .run(tauri::generate_context!())
         .expect("error while running Dakiya");

@@ -2,6 +2,15 @@
   "use strict";
 
   const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+  const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  const fmtShortcut = (s) =>
+    IS_MAC
+      ? s
+          .replace(/Alt\+F4/g, "⌘Q")
+          .replace(/Ctrl\+/g, "⌘")
+          .replace(/Alt\+/g, "⌥")
+          .replace(/Shift\+/g, "⇧")
+      : s;
   const BODY_TYPES = {
     none: "None",
     raw: "Raw (JSON or text)",
@@ -1199,7 +1208,7 @@
               if (e.button === 1) e.preventDefault();
             },
             oncontextmenu: withMenu(() => [
-              { label: "Close", hint: "Ctrl+W", action: () => closeTab(t.id) },
+              { label: "Close", hint: fmtShortcut("Ctrl+W"), action: () => closeTab(t.id) },
               { label: "Close other tabs", disabled: S.tabs.length < 2, action: () => closeTabs(t.id) },
               { label: "Close all tabs", action: () => closeTabs(null) },
             ]),
@@ -1213,7 +1222,7 @@
             {
               class: "req-tab-close" + (unsaved ? " unsaved" : ""),
               type: "button",
-              title: unsaved ? "Saving… Close" : "Close (Ctrl+W)",
+              title: unsaved ? "Saving… Close" : `Close (${fmtShortcut("Ctrl+W")})`,
               "aria-label": `Close ${name}`,
               onclick: (e) => {
                 e.stopPropagation();
@@ -2299,7 +2308,7 @@
         "div",
         { class: "env-page-head" },
         el("h2", {}, "Environments and variables"),
-        el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: closeEnvironmentsPage }, "Close"),
+        el("button", { class: "btn-secondary btn-small", type: "button", title: `Close this tab (${fmtShortcut("Ctrl+W")})`, onclick: closeEnvironmentsPage }, "Close"),
       ),
       el("div", { class: "env-layout" }, list, detail),
     );
@@ -2572,10 +2581,10 @@
       el("span", { class: "muted var-hint" }, canEdit ? "Changes save automatically." : ""),
       el("span", { class: "grow" }),
       rows.length
-        ? el("button", { class: "add-row", type: "button", title: "Copy variables (Ctrl+C)", onclick: () => run(() => copyRows(toCopy())) }, count ? `Copy ${count} selected` : "Copy all")
+        ? el("button", { class: "add-row", type: "button", title: `Copy variables (${fmtShortcut("Ctrl+C")})`, onclick: () => run(() => copyRows(toCopy())) }, count ? `Copy ${count} selected` : "Copy all")
         : null,
       canEdit
-        ? el("button", { class: "add-row", type: "button", title: "Paste variables (Ctrl+V)", onclick: () => run(async () => host.pasteRows(await readClipRows())) }, "Paste")
+        ? el("button", { class: "add-row", type: "button", title: `Paste variables (${fmtShortcut("Ctrl+V")})`, onclick: () => run(async () => host.pasteRows(await readClipRows())) }, "Paste")
         : null,
       canEdit && count
         ? el("button", { class: "add-row danger-text", type: "button", onclick: () => run(() => deleteVars(rows.filter((v) => sel.has(v.id)))) }, `Delete ${count}`)
@@ -3128,11 +3137,11 @@
     const replaceInput = el("input", { class: "find-input", placeholder: "Replace", spellcheck: false, "aria-label": "Replace" });
     const count = el("span", { class: "find-count" });
     const caseBtn = el("button", { class: "find-btn", type: "button", title: "Match case", "aria-pressed": "false" }, "Aa");
-    const prevBtn = el("button", { class: "find-btn", type: "button", title: "Previous match (Shift+Enter)" }, "↑");
+    const prevBtn = el("button", { class: "find-btn", type: "button", title: `Previous match (${fmtShortcut("Shift+Enter")})` }, "↑");
     const nextBtn = el("button", { class: "find-btn", type: "button", title: "Next match (Enter)" }, "↓");
     const closeBtn = el("button", { class: "find-btn", type: "button", title: "Close (Esc)" }, "×");
     const replaceOne = el("button", { class: "find-btn wide", type: "button", title: "Replace (Enter)" }, "Replace");
-    const replaceAll = el("button", { class: "find-btn wide", type: "button", title: "Replace all (Ctrl+Alt+Enter)" }, "All");
+    const replaceAll = el("button", { class: "find-btn wide", type: "button", title: `Replace all (${fmtShortcut("Ctrl+Alt+Enter")})` }, "All");
     const replaceRow = el("div", { class: "find-row" }, replaceInput, replaceOne, replaceAll);
     const findBar = el(
       "div",
@@ -3725,7 +3734,7 @@
         "div",
         { class: "env-page-head" },
         el("h2", {}, "Workspace settings"),
-        el("div", { class: "row-actions" }, el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: closeWorkspaceSettings }, "Close")),
+        el("div", { class: "row-actions" }, el("button", { class: "btn-secondary btn-small", type: "button", title: `Close this tab (${fmtShortcut("Ctrl+W")})`, onclick: closeWorkspaceSettings }, "Close")),
       ),
       el(
         "div",
@@ -3862,7 +3871,7 @@
         "div",
         { class: "env-page-head" },
         el("h2", {}, "All workspaces"),
-        el("div", { class: "row-actions" }, el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: () => run(() => closeTab(ALL_WS_TAB)) }, "Close")),
+        el("div", { class: "row-actions" }, el("button", { class: "btn-secondary btn-small", type: "button", title: `Close this tab (${fmtShortcut("Ctrl+W")})`, onclick: () => run(() => closeTab(ALL_WS_TAB)) }, "Close")),
       ),
       el(
         "div",
@@ -4951,7 +4960,7 @@
         { class: "row-actions" },
         el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(reloadFeedbackList) }, "Refresh"),
         el("button", { class: "btn-primary btn-small", type: "button", onclick: openNewFeedback }, "+ New feedback"),
-        el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: () => run(() => closeTab(FEEDBACK_TAB)) }, "Close"),
+        el("button", { class: "btn-secondary btn-small", type: "button", title: `Close this tab (${fmtShortcut("Ctrl+W")})`, onclick: () => run(() => closeTab(FEEDBACK_TAB)) }, "Close"),
       ),
     );
 
@@ -5048,7 +5057,7 @@
     const ticket = F.tickets[id];
     const closeButton = el(
       "button",
-      { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: () => run(() => closeTab(fbTabId(id))) },
+      { class: "btn-secondary btn-small", type: "button", title: `Close this tab (${fmtShortcut("Ctrl+W")})`, onclick: () => run(() => closeTab(fbTabId(id))) },
       "Close tab",
     );
     if (!ticket) {
@@ -5146,7 +5155,7 @@
       {
         class: "btn-primary btn-small",
         type: "button",
-        title: "Ctrl+Enter",
+        title: fmtShortcut("Ctrl+Enter"),
         onclick: async () => {
           error.textContent = "";
           if (!draft.text.trim() && !draft.items.length) return;
@@ -5355,7 +5364,7 @@
         d && d.ready ? el("span", { class: "muted" }, `Updated ${whenText(d.updated_at)} · refreshes every hour`) : null,
         range,
         el("button", { class: "btn-secondary btn-small", type: "button", disabled: A.loading, onclick: () => run(reloadAnalytics) }, A.loading ? "Loading…" : "Reload"),
-        el("button", { class: "btn-secondary btn-small", type: "button", title: "Close this tab (Ctrl+W)", onclick: () => run(() => closeTab(ANALYTICS_TAB)) }, "Close"),
+        el("button", { class: "btn-secondary btn-small", type: "button", title: `Close this tab (${fmtShortcut("Ctrl+W")})`, onclick: () => run(() => closeTab(ANALYTICS_TAB)) }, "Close"),
       ),
     );
 
@@ -5862,7 +5871,7 @@
     $("send").disabled = !S.sending && (!d || !!S.savedView);
     $("send").textContent = S.sending ? "Cancel" : "Send";
     $("send").classList.toggle("is-cancel", S.sending);
-    $("send").title = S.sending ? "Stop waiting for this response" : "Send (Ctrl+Enter)";
+    $("send").title = S.sending ? "Stop waiting for this response" : `Send (${fmtShortcut("Ctrl+Enter")})`;
 
     const banner = $("saved-banner");
     if (S.savedView) {
@@ -6012,7 +6021,7 @@
     }
     if (text !== null && text !== undefined) return clipRows(text);
     if (ROWCLIP) return clone(ROWCLIP.rows);
-    throw new Error("Could not read the clipboard. Select a row and press Ctrl+V instead.");
+    throw new Error(`Could not read the clipboard. Select a row and press ${fmtShortcut("Ctrl+V")} instead.`);
   }
 
   // Ctrl+V on a selected row (the focus is on its handle, not in a field) pastes rows.
@@ -6062,7 +6071,7 @@
       {
         class: "row-grip" + (selected ? " on" : ""),
         type: "button",
-        title: "Select. Ctrl or Shift to select more; Ctrl+C to copy, Ctrl+V to paste.",
+        title: IS_MAC ? "Select. ⌘ or ⇧ to select more; ⌘C to copy, ⌘V to paste." : "Select. Ctrl or Shift to select more; Ctrl+C to copy, Ctrl+V to paste.",
         "aria-label": label,
         "aria-pressed": String(selected),
         onclick: onSelect,
@@ -6248,7 +6257,7 @@
       rows.length
         ? el(
             "button",
-            { class: "add-row", type: "button", title: "Copy rows to paste into another request (Ctrl+C)", onclick: () => run(() => copyRows(toCopy())) },
+            { class: "add-row", type: "button", title: `Copy rows to paste into another request (${fmtShortcut("Ctrl+C")})`, onclick: () => run(() => copyRows(toCopy())) },
             count ? `Copy ${count} selected` : "Copy all",
           )
         : null,
@@ -6259,7 +6268,7 @@
             {
               class: "add-row",
               type: "button",
-              title: "Paste rows copied from another request (Ctrl+V)",
+              title: `Paste rows copied from another request (${fmtShortcut("Ctrl+V")})`,
               onclick: () => run(async () => table.pasteRows(await readClipRows(), null)),
             },
             "Paste",
@@ -7414,7 +7423,7 @@
         el("span", { class: "muted con-count" }, `${CON.entries.length} request${CON.entries.length === 1 ? "" : "s"}`),
         el("span", { class: "grow" }),
         el("button", { class: "btn-secondary btn-small", type: "button", disabled: !CON.entries.length, onclick: clearConsole }, "Clear"),
-        el("button", { class: "icon-btn", type: "button", title: "Close (Ctrl+Alt+C)", "aria-label": "Close console", onclick: () => toggleConsole(false) }, "×"),
+        el("button", { class: "icon-btn", type: "button", title: `Close (${fmtShortcut("Ctrl+Alt+C")})`, "aria-label": "Close console", onclick: () => toggleConsole(false) }, "×"),
       ),
       newList,
     );
@@ -7448,7 +7457,7 @@
     $("app-view").classList.toggle("sidebar-hidden", hidden);
     const btn = $("sidebar-btn");
     btn.setAttribute("aria-pressed", String(!hidden));
-    btn.title = hidden ? "Show sidebar (Ctrl+B)" : "Hide sidebar (Ctrl+B)";
+    btn.title = hidden ? `Show sidebar (${fmtShortcut("Ctrl+B")})` : `Hide sidebar (${fmtShortcut("Ctrl+B")})`;
     btn.setAttribute("aria-label", btn.title);
     btn.replaceChildren(icon("sidebar"));
   }
@@ -7648,6 +7657,370 @@
     setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   }
 
+  function openMcpDialog() {
+    const body = el("div", { class: "dialog-body mcp-body" });
+    const dlg = showDialog("MCP server", body);
+    const state = {
+      status: null,
+      loading: true,
+      busy: false,
+      error: null,
+      portDraft: "47891",
+      showToken: false,
+    };
+
+    const mcpUrl = (st) => (st && st.url) || `http://127.0.0.1:${(st && st.port) || 47891}/mcp`;
+
+    const buildSnippet = (st, masked) => {
+      const token = (st && st.token) || "";
+      const tokenVal = token ? (masked ? "••••••••••••" : token) : "<YOUR_TOKEN>";
+      return JSON.stringify(
+        {
+          mcpServers: {
+            dakiya: {
+              url: mcpUrl(st),
+              headers: {
+                Authorization: `Bearer ${tokenVal}`,
+              },
+            },
+          },
+        },
+        null,
+        2,
+      );
+    };
+
+    const parsedPort = () => {
+      const raw = String(state.portDraft || "").trim();
+      if (!/^\d+$/.test(raw)) return null;
+      const n = Number(raw);
+      return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : null;
+    };
+
+    const copyWithToast = async (text, label) => {
+      await copyText(text);
+      toast(`${label} copied`, "ok");
+    };
+
+    const saveConfig = async (overrides = {}) => {
+      if (!state.status || state.busy) return;
+      const st = state.status;
+      const portFromInput = parsedPort();
+      const port = overrides.port !== undefined ? overrides.port : st.port ?? 47891;
+      if (overrides.port !== undefined && portFromInput === null) {
+        state.error = "Port must be a number between 1024 and 65535.";
+        draw();
+        return;
+      }
+      state.busy = true;
+      state.error = null;
+      draw();
+      try {
+        const next = await invoke("mcp_update_config", {
+          enabled: overrides.enabled !== undefined ? overrides.enabled : !!st.enabled,
+          port,
+          allowWrite: overrides.allowWrite !== undefined ? overrides.allowWrite : !!st.allow_write,
+          allowSend: overrides.allowSend !== undefined ? overrides.allowSend : !!st.allow_send,
+        });
+        state.status = next;
+        state.portDraft = String(next.port || port);
+        state.error = next.error || null;
+      } catch (err) {
+        state.error = errText(err);
+      } finally {
+        state.busy = false;
+        draw();
+      }
+    };
+
+    const rotateToken = async () => {
+      if (!state.status || state.busy) return;
+      const ok = await confirmAction(
+        "Rotate the MCP bearer token? Connected AI clients will stop working until updated with the new token.",
+        "Rotate token",
+      );
+      if (!ok) return;
+      state.busy = true;
+      state.error = null;
+      draw();
+      try {
+        const next = await invoke("mcp_rotate_token");
+        state.status = next;
+        state.portDraft = String(next.port || state.portDraft);
+        state.error = next.error || null;
+        toast("Token rotated", "ok");
+      } catch (err) {
+        state.error = errText(err);
+      } finally {
+        state.busy = false;
+        draw();
+      }
+    };
+
+    const makeToggle = ({ title, desc, checked, disabled, onChange }) => {
+      const input = el("input", {
+        class: "mcp-switch",
+        type: "checkbox",
+        checked: !!checked,
+        disabled: !!disabled,
+        onchange: () => onChange(input.checked),
+      });
+      return el(
+        "label",
+        { class: "mcp-toggle" + (disabled ? " disabled" : "") },
+        el(
+          "span",
+          { class: "mcp-toggle-text" },
+          el("span", { class: "mcp-toggle-title" }, title),
+          desc ? el("span", { class: "mcp-toggle-desc" }, desc) : null,
+        ),
+        input,
+      );
+    };
+
+    const draw = () => {
+      if (state.loading) {
+        body.replaceChildren(
+          el("p", { class: "muted" }, "Loading MCP server status…"),
+          el(
+            "div",
+            { class: "dialog-actions" },
+            el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Close"),
+          ),
+        );
+        return;
+      }
+
+      const st = state.status;
+      const running = !!(st && st.running);
+      const url = mcpUrl(st);
+      const token = (st && st.token) || "";
+      const hasToken = !!token;
+      const portValid = parsedPort();
+      const portDirty = !!st && String(st.port) !== String(state.portDraft).trim();
+      const errorText = state.error || (st && st.error) || null;
+      const disabled = state.busy || !st;
+
+      const portInput = el("input", {
+        class: "kv-input mcp-port-input" + (portValid === null ? " invalid" : ""),
+        type: "number",
+        min: "1024",
+        max: "65535",
+        step: "1",
+        value: state.portDraft,
+        disabled,
+        "aria-label": "MCP server port",
+        oninput: (e) => {
+          state.portDraft = e.target.value;
+          const valid = parsedPort();
+          portInput.classList.toggle("invalid", valid === null);
+          savePortBtn.disabled = disabled || valid === null || String(st.port) === String(state.portDraft).trim();
+        },
+        onkeydown: (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const valid = parsedPort();
+            if (valid !== null && !disabled) run(() => saveConfig({ port: valid }));
+          }
+        },
+      });
+      const savePortBtn = el(
+        "button",
+        {
+          class: "btn-secondary btn-small",
+          type: "button",
+          disabled: disabled || portValid === null || !portDirty,
+          onclick: () => run(() => saveConfig({ port: parsedPort() })),
+        },
+        "Save",
+      );
+
+      const tokenInput = el("input", {
+        class: "kv-input mcp-token-input",
+        type: state.showToken ? "text" : "password",
+        readonly: true,
+        value: token,
+        placeholder: hasToken ? "" : "Generated when server is enabled",
+        "aria-label": "Bearer token",
+      });
+
+      body.replaceChildren(
+        el(
+          "div",
+          { class: "mcp-status-card" },
+          el(
+            "span",
+            { class: `mcp-pill ${running ? "on" : "off"}` },
+            el("span", { class: "mcp-dot", "aria-hidden": "true" }),
+            running ? "Running" : "Stopped",
+          ),
+          el("span", { class: "mcp-url", title: url }, url),
+          el(
+            "button",
+            {
+              class: "btn-secondary btn-small",
+              type: "button",
+              onclick: () => run(() => copyWithToast(url, "Endpoint URL")),
+            },
+            "Copy",
+          ),
+        ),
+        errorText ? el("div", { class: "mcp-error", role: "alert" }, errorText) : null,
+        st
+          ? el(
+              "div",
+              { class: "mcp-section" },
+              makeToggle({
+                title: "Enable local MCP server",
+                desc: "Serves Streamable HTTP on 127.0.0.1 only for local AI clients.",
+                checked: !!st.enabled,
+                disabled,
+                onChange: (enabled) => run(() => saveConfig({ enabled })),
+              }),
+              el(
+                "div",
+                { class: "mcp-port-row" },
+                el("span", { class: "field-label" }, "Port"),
+                portInput,
+                savePortBtn,
+                el("span", { class: "mcp-hint" }, "1024–65535"),
+              ),
+            )
+          : null,
+        st
+          ? el(
+              "div",
+              { class: "mcp-section" },
+              el("div", { class: "mcp-section-head" }, el("h3", {}, "Bearer token")),
+              el(
+                "div",
+                { class: "mcp-token-row" },
+                tokenInput,
+                el(
+                  "button",
+                  {
+                    class: "btn-secondary btn-small",
+                    type: "button",
+                    disabled: !hasToken,
+                    onclick: () => {
+                      state.showToken = !state.showToken;
+                      draw();
+                    },
+                  },
+                  state.showToken ? "Hide" : "Show",
+                ),
+                el(
+                  "button",
+                  {
+                    class: "btn-secondary btn-small",
+                    type: "button",
+                    disabled: !hasToken,
+                    onclick: () => run(() => copyWithToast(token, "Bearer token")),
+                  },
+                  "Copy",
+                ),
+                el(
+                  "button",
+                  {
+                    class: "btn-secondary btn-small",
+                    type: "button",
+                    disabled,
+                    onclick: () => run(rotateToken),
+                  },
+                  "Rotate token",
+                ),
+              ),
+            )
+          : null,
+        st
+          ? el(
+              "div",
+              { class: "mcp-section" },
+              el("div", { class: "mcp-section-head" }, el("h3", {}, "Permissions")),
+              makeToggle({
+                title: "Allow creating, editing, and deleting items",
+                desc: "Lets MCP clients modify collections, folders, requests, and environments.",
+                checked: !!st.allow_write,
+                disabled,
+                onChange: (allowWrite) => run(() => saveConfig({ allowWrite })),
+              }),
+              makeToggle({
+                title: "Allow sending live HTTP requests",
+                desc: "Lets MCP clients execute requests from your workspaces.",
+                checked: !!st.allow_send,
+                disabled,
+                onChange: (allowSend) => run(() => saveConfig({ allowSend })),
+              }),
+              el("p", { class: "mcp-note" }, "Read-only by default. Secret variables and auth credentials are always masked."),
+            )
+          : null,
+        st
+          ? el(
+              "div",
+              { class: "mcp-section" },
+              el(
+                "div",
+                { class: "mcp-section-head" },
+                el("h3", {}, "Client configuration"),
+                el(
+                  "div",
+                  { class: "row-actions" },
+                  hasToken && !state.showToken ? el("span", { class: "mcp-hint" }, "Copy includes live token") : null,
+                  el(
+                    "button",
+                    {
+                      class: "btn-secondary btn-small",
+                      type: "button",
+                      onclick: () => run(() => copyWithToast(buildSnippet(st, false), "Client configuration")),
+                    },
+                    "Copy",
+                  ),
+                ),
+              ),
+              el("pre", { class: "mcp-snippet" }, buildSnippet(st, !state.showToken)),
+            )
+          : null,
+        el(
+          "div",
+          { class: "dialog-actions" },
+          !st
+            ? el(
+                "button",
+                {
+                  class: "btn-secondary",
+                  type: "button",
+                  onclick: () => run(load),
+                },
+                "Retry",
+              )
+            : null,
+          el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Close"),
+        ),
+      );
+    };
+
+    const load = async () => {
+      state.loading = true;
+      state.error = null;
+      draw();
+      try {
+        const next = await invoke("mcp_status");
+        state.status = next;
+        state.portDraft = String(next.port || 47891);
+        state.error = next.error || null;
+      } catch (err) {
+        state.status = null;
+        state.error = errText(err);
+      } finally {
+        state.loading = false;
+        draw();
+      }
+    };
+
+    draw();
+    run(load);
+  }
+
   function openAppMenu() {
     const anchor = $("app-menu-btn");
     if (activePopover && activePopover.anchor === anchor) return closePopover();
@@ -7658,13 +8031,14 @@
       rect.left,
       rect.bottom + 4,
       [
-        { label: "New…", hint: "Ctrl+N", disabled: !signedIn || !S.workspace, action: openNewDialog },
+        { label: "New…", hint: fmtShortcut("Ctrl+N"), disabled: !signedIn || !S.workspace, action: openNewDialog },
         { label: "Environments and variables", disabled: !signedIn || !S.workspace, action: openEnvironmentsPage },
         isLocal() ? null : { label: "Share workspace…", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: () => openShare("workspace") },
         { label: "Workspace settings", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: openWorkspaceSettings },
         { label: "All workspaces", disabled: !signedIn, action: openAllWorkspaces },
-        { label: "Console", hint: "Ctrl+Alt+C", disabled: !signedIn, action: () => toggleConsole() },
+        { label: "Console", hint: fmtShortcut("Ctrl+Alt+C"), disabled: !signedIn, action: () => toggleConsole() },
         { label: "Certificate exceptions…", action: openTlsExceptions },
+        { label: "MCP server…", action: openMcpDialog },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
         signedIn && S.me.is_admin ? { label: "Analytics", action: openAnalytics } : null,
         { label: "Check for updates…", action: () => checkForUpdates(true) },
@@ -7676,7 +8050,7 @@
         { label: "Colour themes…", action: openThemePicker },
         "-",
         { label: isLocal() ? "Exit local mode" : "Sign out", disabled: !signedIn, action: signOut },
-        { label: "Exit", hint: "Alt+F4", action: closeWindow },
+        { label: "Exit", hint: fmtShortcut("Alt+F4"), action: closeWindow },
       ],
       anchor,
     );
@@ -8024,13 +8398,13 @@
   // ---------- Startup ----------
 
   function init() {
-    const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
-    if (isMac) document.documentElement.classList.add("platform-mac");
+    if (IS_MAC) document.documentElement.classList.add("platform-mac");
     if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
       window.__TAURI__.event.listen("menu-action", (event) => {
         const id = event.payload;
         if (id === "app.check_updates") run(() => checkForUpdates(true));
         else if (id === "app.tls_exceptions") openTlsExceptions();
+        else if (id === "app.mcp") openMcpDialog();
         else if (id === "app.sign_out" && S.me) run(signOut);
         else if (id === "file.new_request" && S.me) run(() => newRequest());
         else if (id === "file.new_folder" && S.me) run(() => newFolder());
@@ -8113,11 +8487,13 @@
         await loadEnvVars();
         renderAll();
       });
+    $("new-btn").title = `New (${fmtShortcut("Ctrl+N")})`;
     $("new-btn").onclick = openNewMenu;
     $("delete-request").onclick = () => run(deleteDraft);
     $("vars-btn").onclick = () => run(() => openEnvironmentsPage());
     $("send").onclick = () => run(() => (S.sending ? invoke("cancel_request") : send()));
     $("code-btn").onclick = () => setSnippetOpen(!SNIP.open);
+    $("console-btn").title = `Console (${fmtShortcut("Ctrl+Alt+C")})`;
     $("console-btn").onclick = () => toggleConsole();
 
     document.addEventListener("keydown", (e) => {
