@@ -107,6 +107,7 @@
         </section>
 
         <div id="request-view" class="request-view">
+        <div id="mcp-conflict-banner" class="mcp-conflict-banner hidden" role="status" aria-live="polite"></div>
         <div id="saved-banner" class="saved-banner hidden"></div>
         <div id="readonly-note" class="readonly-note hidden">You have read-only access to this collection.</div>
 
@@ -156,6 +157,14 @@
         <button id="console-btn" class="status-btn" type="button" title="Console" aria-pressed="false">
           Console <span id="console-badge" class="console-badge hidden"></span>
         </button>
+        <span class="mcp-status-group">
+          <button id="mcp-pill" class="status-btn mcp-status-pill" type="button" title="MCP server" aria-pressed="false">
+            <span class="mcp-status-dot" aria-hidden="true"></span>
+            <span>MCP</span>
+            <span id="mcp-badge" class="mcp-badge hidden"></span>
+          </button>
+          <button id="mcp-stop-btn" class="status-btn mcp-stop-btn hidden" type="button" title="Stop MCP server">Stop</button>
+        </span>
       </footer>
     </div>
 

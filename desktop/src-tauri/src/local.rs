@@ -198,6 +198,36 @@ impl LocalStore {
         v.get(key).and_then(Value::as_u64) == Some(expected)
     }
 
+    fn has_record(list: &[Value], id: u64) -> bool {
+        list.iter().any(|x| Self::match_u64(x, "id", id))
+    }
+
+    fn require_id(body: &Value, field: &str, list: &[Value], label: &str) -> Result<u64, String> {
+        let Some(id) = body.get(field).and_then(Value::as_u64) else {
+            return Err(format!("{label} not found."));
+        };
+        if Self::has_record(list, id) {
+            Ok(id)
+        } else {
+            Err(format!("{label} not found."))
+        }
+    }
+
+    fn validate_folder_in_collection(&self, val: &Value, cid: u64) -> Result<u64, String> {
+        let Some(fid) = val.as_u64() else {
+            return Err("Folder not found.".into());
+        };
+        if self
+            .folders
+            .iter()
+            .any(|f| Self::match_u64(f, "id", fid) && Self::match_u64(f, "collection", cid))
+        {
+            Ok(fid)
+        } else {
+            Err("Folder not found in this collection.".into())
+        }
+    }
+
     fn patch_obj(item: &mut Value, body: &Value, fields: &[&str]) {
         if let (Some(dst), Some(src)) = (item.as_object_mut(), body.as_object()) {
             for k in fields {
@@ -296,6 +326,9 @@ impl LocalStore {
                 (Ok(Value::Array(list)), false)
             }
             ("collections", "POST", None, "") => {
+                if let Err(e) = Self::require_id(&body_val, "workspace", &self.workspaces, "Workspace") {
+                    return (Err(e), false);
+                }
                 let cid = self.alloc_id();
                 let obj = json!({
                     "id": cid,
@@ -329,6 +362,15 @@ impl LocalStore {
                 (Ok(Value::Array(list)), false)
             }
             ("folders", "POST", None, "") => {
+                let cid = match Self::require_id(&body_val, "collection", &self.collections, "Collection") {
+                    Ok(id) => id,
+                    Err(e) => return (Err(e), false),
+                };
+                if let Some(parent) = body_val.get("parent").filter(|v| !v.is_null()) {
+                    if let Err(e) = self.validate_folder_in_collection(parent, cid) {
+                        return (Err(e), false);
+                    }
+                }
                 let fid = self.alloc_id();
                 let obj = json!({
                     "id": fid,
@@ -341,12 +383,23 @@ impl LocalStore {
                 (Ok(obj), true)
             }
             ("folders", "PATCH", Some(fid), "") => {
-                if let Some(f) = self.folders.iter_mut().find(|x| Self::match_u64(x, "id", fid)) {
-                    Self::patch_obj(f, &body_val, &["name", "parent", "position"]);
-                    (Ok(f.clone()), true)
-                } else {
-                    (Err("Folder not found.".into()), false)
+                let Some(idx) = self.folders.iter().position(|x| Self::match_u64(x, "id", fid)) else {
+                    return (Err("Folder not found.".into()), false);
+                };
+                if let Some(parent) = body_val.get("parent").filter(|v| !v.is_null()) {
+                    if parent.as_u64() == Some(fid) {
+                        return (Err("Folder cannot be its own parent.".into()), false);
+                    }
+                    let Some(cid) = self.folders[idx].get("collection").and_then(Value::as_u64) else {
+                        return (Err("Collection not found.".into()), false);
+                    };
+                    if let Err(e) = self.validate_folder_in_collection(parent, cid) {
+                        return (Err(e), false);
+                    }
                 }
+                let f = &mut self.folders[idx];
+                Self::patch_obj(f, &body_val, &["name", "parent", "position"]);
+                (Ok(f.clone()), true)
             }
             ("folders", "DELETE", Some(fid), "") => {
                 self.delete_folder_tree(fid);
@@ -366,6 +419,15 @@ impl LocalStore {
                 None => (Err("Request not found.".into()), false),
             },
             ("requests", "POST", None, "") => {
+                let cid = match Self::require_id(&body_val, "collection", &self.collections, "Collection") {
+                    Ok(id) => id,
+                    Err(e) => return (Err(e), false),
+                };
+                if let Some(folder) = body_val.get("folder").filter(|v| !v.is_null()) {
+                    if let Err(e) = self.validate_folder_in_collection(folder, cid) {
+                        return (Err(e), false);
+                    }
+                }
                 let rid = self.alloc_id();
                 let obj = json!({
                     "id": rid,
@@ -388,20 +450,28 @@ impl LocalStore {
                 (Ok(obj), true)
             }
             ("requests", "PATCH", Some(rid), "") => {
-                if let Some(r) = self.requests.iter_mut().find(|x| Self::match_u64(x, "id", rid)) {
-                    Self::patch_obj(
-                        r,
-                        &body_val,
-                        &[
-                            "folder", "name", "method", "url", "params", "headers",
-                            "body_type", "body_raw", "body_fields", "auth_type", "auth_config", "position",
-                        ],
-                    );
-                    r["updated_at"] = json!(now_iso());
-                    (Ok(r.clone()), true)
-                } else {
-                    (Err("Request not found.".into()), false)
+                let Some(idx) = self.requests.iter().position(|x| Self::match_u64(x, "id", rid)) else {
+                    return (Err("Request not found.".into()), false);
+                };
+                if let Some(folder) = body_val.get("folder").filter(|v| !v.is_null()) {
+                    let Some(cid) = self.requests[idx].get("collection").and_then(Value::as_u64) else {
+                        return (Err("Collection not found.".into()), false);
+                    };
+                    if let Err(e) = self.validate_folder_in_collection(folder, cid) {
+                        return (Err(e), false);
+                    }
                 }
+                let r = &mut self.requests[idx];
+                Self::patch_obj(
+                    r,
+                    &body_val,
+                    &[
+                        "folder", "name", "method", "url", "params", "headers",
+                        "body_type", "body_raw", "body_fields", "auth_type", "auth_config", "position",
+                    ],
+                );
+                r["updated_at"] = json!(now_iso());
+                (Ok(r.clone()), true)
             }
             ("requests", "DELETE", Some(rid), "") => {
                 self.saved_responses.retain(|sr| !Self::match_u64(sr, "request", rid));
@@ -441,6 +511,9 @@ impl LocalStore {
                 None => (Err("Saved response not found.".into()), false),
             },
             ("saved-responses", "POST", None, "") => {
+                if let Err(e) = Self::require_id(&body_val, "request", &self.requests, "Request") {
+                    return (Err(e), false);
+                }
                 let srid = self.alloc_id();
                 let obj = json!({
                     "id": srid,
@@ -481,6 +554,9 @@ impl LocalStore {
                 (Ok(Value::Array(list)), false)
             }
             ("environments", "POST", None, "") => {
+                if let Err(e) = Self::require_id(&body_val, "workspace", &self.workspaces, "Workspace") {
+                    return (Err(e), false);
+                }
                 let eid = self.alloc_id();
                 let obj = json!({
                     "id": eid,
@@ -521,6 +597,21 @@ impl LocalStore {
                 (Ok(Value::Array(list)), false)
             }
             ("variables", "POST", None, "") => {
+                let env_val = body_val.get("environment").filter(|v| !v.is_null());
+                let col_val = body_val.get("collection").filter(|v| !v.is_null());
+                if env_val.is_none() && col_val.is_none() {
+                    return (Err("Variable must belong to an environment or collection.".into()), false);
+                }
+                if let Some(ev) = env_val {
+                    if !ev.as_u64().is_some_and(|eid| Self::has_record(&self.environments, eid)) {
+                        return (Err("Environment not found.".into()), false);
+                    }
+                }
+                if let Some(cv) = col_val {
+                    if !cv.as_u64().is_some_and(|cid| Self::has_record(&self.collections, cid)) {
+                        return (Err("Collection not found.".into()), false);
+                    }
+                }
                 let vid = self.alloc_id();
                 let obj = json!({
                     "id": vid,
@@ -940,5 +1031,81 @@ mod tests {
             assert!(!dirty, "{method} {path} should not mark dirty");
             assert_eq!(res.unwrap_err(), expected, "{method} {path}");
         }
+    }
+
+    #[test]
+    fn foreign_key_validation_rejects_invalid_parents_without_mutation() {
+        let mut store = LocalStore::seeded();
+
+        // Set up a second collection and folder to verify cross-collection checks.
+        let col2 = store
+            .handle("POST", "/api/collections/", Some(json!({ "workspace": 1, "name": "Other" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let folder2 = store
+            .handle("POST", "/api/folders/", Some(json!({ "collection": col2, "parent": null, "name": "OtherFolder" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+
+        let snapshot = serde_json::to_value(&store).unwrap();
+
+        let cases = [
+            // Collections
+            ("POST", "/api/collections/", json!({ "workspace": 999999, "name": "Orphan" })),
+            ("POST", "/api/collections/", json!({ "workspace": null, "name": "NullWs" })),
+            ("POST", "/api/collections/", json!({ "name": "MissingWs" })),
+            // Environments
+            ("POST", "/api/environments/", json!({ "workspace": 999999, "name": "OrphanEnv" })),
+            ("POST", "/api/environments/", json!({ "workspace": "1", "name": "BadType" })),
+            // Folders POST
+            ("POST", "/api/folders/", json!({ "collection": 999999, "parent": null, "name": "OrphanFolder" })),
+            ("POST", "/api/folders/", json!({ "collection": 1, "parent": 999999, "name": "BadParent" })),
+            ("POST", "/api/folders/", json!({ "collection": 1, "parent": folder2, "name": "CrossColParent" })),
+            // Folders PATCH
+            ("PATCH", "/api/folders/1/", json!({ "parent": 1, "name": "SelfParent" })),
+            ("PATCH", "/api/folders/1/", json!({ "parent": 999999, "name": "MissingParent" })),
+            ("PATCH", "/api/folders/1/", json!({ "parent": folder2, "name": "CrossColPatch" })),
+            // Requests POST
+            ("POST", "/api/requests/", json!({ "collection": 999999, "folder": null, "name": "OrphanReq" })),
+            ("POST", "/api/requests/", json!({ "collection": 1, "folder": 999999, "name": "BadFolder" })),
+            ("POST", "/api/requests/", json!({ "collection": 1, "folder": folder2, "name": "CrossColFolder" })),
+            // Requests PATCH
+            ("PATCH", "/api/requests/1/", json!({ "folder": 999999, "name": "BadFolderPatch" })),
+            ("PATCH", "/api/requests/1/", json!({ "folder": folder2, "name": "CrossColPatch" })),
+            // Saved responses POST
+            ("POST", "/api/saved-responses/", json!({ "request": 999999, "name": "OrphanSR" })),
+            ("POST", "/api/saved-responses/", json!({ "request": null, "name": "NullSR" })),
+            // Variables POST
+            ("POST", "/api/variables/", json!({ "key": "k", "value": "v" })),
+            ("POST", "/api/variables/", json!({ "environment": null, "collection": null, "key": "k", "value": "v" })),
+            ("POST", "/api/variables/", json!({ "environment": 999999, "collection": null, "key": "k", "value": "v" })),
+            ("POST", "/api/variables/", json!({ "environment": null, "collection": 999999, "key": "k", "value": "v" })),
+            ("POST", "/api/variables/", json!({ "environment": 1, "collection": 999999, "key": "k", "value": "v" })),
+            ("POST", "/api/variables/", json!({ "environment": 999999, "collection": 1, "key": "k", "value": "v" })),
+        ];
+
+        for (method, path, body) in cases {
+            let (res, dirty) = store.handle(method, path, Some(body.clone()));
+            assert!(res.is_err(), "{method} {path} with {body} should fail");
+            assert!(!dirty, "{method} {path} with {body} should not mark dirty");
+            assert_eq!(
+                serde_json::to_value(&store).unwrap(),
+                snapshot,
+                "{method} {path} with {body} should leave store unchanged"
+            );
+        }
+
+        // Clearing parent/folder to null on PATCH remains valid.
+        let (patched_f, dirty) = store.handle("PATCH", "/api/folders/1/", Some(json!({ "parent": null })));
+        assert!(dirty);
+        assert!(patched_f.unwrap()["parent"].is_null());
+
+        let (patched_r, dirty) = store.handle("PATCH", "/api/requests/1/", Some(json!({ "folder": null })));
+        assert!(dirty);
+        assert!(patched_r.unwrap()["folder"].is_null());
     }
 }

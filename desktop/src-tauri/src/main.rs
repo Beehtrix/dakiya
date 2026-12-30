@@ -1473,105 +1473,346 @@ async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Re
     app.restart()
 }
 
+const MCP_SECRET_MASK: &str = "********";
+const MCP_MAX_DETAIL_STR: usize = 400;
+static MCP_ACTIVITY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_mcp_activity_id() -> u64 {
+    MCP_ACTIVITY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let compact: String = key
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .collect();
+    compact.contains("token")
+        || compact.contains("secret")
+        || compact.contains("password")
+        || compact.contains("apikey")
+        || compact.contains("authorization")
+        || compact.contains("cookie")
+}
+
+fn truncate_mcp_str(s: &str) -> String {
+    let mut chars = s.chars();
+    let prefix: String = chars.by_ref().take(MCP_MAX_DETAIL_STR).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+fn sanitize_mcp_value(v: &Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(truncate_mcp_str(s)),
+        Value::Array(items) => Value::Array(items.iter().map(sanitize_mcp_value).collect()),
+        Value::Object(map) => {
+            let row_is_secret = map.get("is_secret").and_then(Value::as_bool).unwrap_or(false)
+                || map.get("key").and_then(Value::as_str).is_some_and(is_sensitive_key);
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, val) in map {
+                let mask_val = match val {
+                    Value::String(s) => {
+                        !s.is_empty() && (is_sensitive_key(k) || (row_is_secret && k.eq_ignore_ascii_case("value")))
+                    }
+                    _ => false,
+                };
+                if mask_val {
+                    out.insert(k.clone(), Value::String(MCP_SECRET_MASK.to_string()));
+                } else {
+                    out.insert(k.clone(), sanitize_mcp_value(val));
+                }
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn parse_mcp_api_target(path: &str) -> (&'static str, Option<u64>) {
+    let clean = path.split('?').next().unwrap_or(path);
+    let rest = clean.strip_prefix("/api/").unwrap_or(clean);
+    let mut parts = rest.split('/').filter(|s| !s.is_empty());
+    let resource = match parts.next() {
+        Some("workspaces") => "workspaces",
+        Some("collections") => "collections",
+        Some("folders") => "folders",
+        Some("requests") => "requests",
+        Some("saved-responses") => "saved-responses",
+        Some("environments") => "environments",
+        Some("variables") => "variables",
+        _ => "http",
+    };
+    let resource_id = parts.next().and_then(|s| s.parse::<u64>().ok());
+    (resource, resource_id)
+}
+
+fn emit_mcp_activity(app: &tauri::AppHandle, event: Value) {
+    use tauri::Emitter;
+    let _ = app.emit("mcp-activity", event);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_mcp_activity_event(
+    kind: &str,
+    method: &str,
+    target: &str,
+    resource: &str,
+    resource_id: Option<u64>,
+    status: Option<u16>,
+    ok: bool,
+    duration_ms: u64,
+    fields: Vec<String>,
+    summary: String,
+    detail: Option<Value>,
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".to_string(), Value::from(next_mcp_activity_id()));
+    obj.insert("ts".to_string(), Value::from(unix_millis()));
+    obj.insert("kind".to_string(), Value::from(kind));
+    obj.insert("method".to_string(), Value::from(method));
+    obj.insert("target".to_string(), Value::from(target));
+    obj.insert("resource".to_string(), Value::from(resource));
+    if let Some(id) = resource_id {
+        obj.insert("resource_id".to_string(), Value::from(id));
+    }
+    if let Some(code) = status {
+        obj.insert("status".to_string(), Value::from(code));
+    }
+    obj.insert("ok".to_string(), Value::from(ok));
+    obj.insert("duration_ms".to_string(), Value::from(duration_ms));
+    obj.insert(
+        "fields".to_string(),
+        Value::Array(fields.into_iter().map(Value::String).collect()),
+    );
+    obj.insert("summary".to_string(), Value::from(summary));
+    if let Some(d) = detail {
+        obj.insert("detail".to_string(), sanitize_mcp_value(&d));
+    }
+    Value::Object(obj)
+}
+
 struct AppMcpBackend {
     app: tauri::AppHandle,
 }
 
 impl mcp::McpBackend for AppMcpBackend {
     fn api(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
-        let state = self.app.state::<AppState>();
+        let started = std::time::Instant::now();
         let method_upper = method.trim().to_ascii_uppercase();
-        if !ALLOWED_METHODS.contains(&method_upper.as_str()) {
-            return Err(format!("Unsupported method: {method_upper}"));
-        }
-        if *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? {
-            let mut guard = ensure_local_store(&state)?;
-            let store = guard.as_mut().expect("local store initialized");
-            let (res, dirty) = store.handle(&method_upper, path, body);
-            if dirty {
-                let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
-                store.save(dir.as_deref())?;
+        let kind = if method_upper == "GET" { "read" } else { "write" };
+        let (resource, path_resource_id) = parse_mcp_api_target(path);
+        let is_write_body = matches!(method_upper.as_str(), "POST" | "PATCH" | "PUT");
+        let fields: Vec<String> = if is_write_body {
+            body.as_ref()
+                .and_then(Value::as_object)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let sanitized_body = if is_write_body {
+            body.as_ref().map(sanitize_mcp_value)
+        } else {
+            None
+        };
+
+        let mut status_code: Option<u16> = None;
+        let result: Result<Value, String> = (|| {
+            if !ALLOWED_METHODS.contains(&method_upper.as_str()) {
+                return Err(format!("Unsupported method: {method_upper}"));
             }
-            return res;
-        }
-        let url = validate_api_url(&state.api_base, path)?;
-        let req_method = reqwest::Method::from_bytes(method_upper.as_bytes()).map_err(|e| format!("Invalid method: {e}"))?;
-        let client = current_client(&state)?;
-        let resp_text = tauri::async_runtime::block_on(async move {
-            let mut req = client.request(req_method, url);
-            if let Some(b) = body {
-                req = req.json(&b);
+            let state = self.app.state::<AppState>();
+            if *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? {
+                let mut guard = ensure_local_store(&state)?;
+                let store = guard.as_mut().expect("local store initialized");
+                let (res, dirty) = store.handle(&method_upper, path, body);
+                if dirty {
+                    let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+                    store.save(dir.as_deref())?;
+                }
+                return res;
             }
-            let resp = req.send().await.map_err(|e| format!("Could not reach the API: {e}"))?;
-            let status = resp.status().as_u16();
-            let text = resp.text().await.map_err(|e| format!("Could not read API response: {e}"))?;
+            let url = validate_api_url(&state.api_base, path)?;
+            let req_method =
+                reqwest::Method::from_bytes(method_upper.as_bytes()).map_err(|e| format!("Invalid method: {e}"))?;
+            let client = current_client(&state)?;
+            let (status, resp_text) = tauri::async_runtime::block_on(async move {
+                let mut req = client.request(req_method, url);
+                if let Some(b) = body {
+                    req = req.json(&b);
+                }
+                let resp = req.send().await.map_err(|e| format!("Could not reach the API: {e}"))?;
+                let status = resp.status().as_u16();
+                let text = resp.text().await.map_err(|e| format!("Could not read API response: {e}"))?;
+                Ok::<(u16, String), String>((status, text))
+            })?;
+            status_code = Some(status);
             if status == 401 {
                 return Err("Your session has expired. Sign in again.".to_string());
             }
             if status >= 400 {
-                return Err(error_message(status, &text));
+                return Err(error_message(status, &resp_text));
             }
-            Ok::<String, String>(text)
-        })?;
-        if resp_text.trim().is_empty() {
-            Ok(Value::Null)
-        } else {
-            serde_json::from_str(&resp_text).map_err(|e| format!("Invalid JSON from API: {e}"))
-        }
+            if resp_text.trim().is_empty() {
+                Ok(Value::Null)
+            } else {
+                serde_json::from_str(&resp_text).map_err(|e| format!("Invalid JSON from API: {e}"))
+            }
+        })();
+
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let ok = result.is_ok();
+        let resource_id = path_resource_id
+            .or_else(|| result.as_ref().ok().and_then(|v| v.get("id")).and_then(Value::as_u64));
+        let (summary, detail) = match &result {
+            Ok(_) => {
+                let s = if fields.is_empty() {
+                    format!("{method_upper} {path}")
+                } else {
+                    format!("{method_upper} {path} [{}]", fields.join(", "))
+                };
+                (s, sanitized_body)
+            }
+            Err(err) => {
+                let short = truncate_mcp_str(err);
+                (format!("{method_upper} {path} — {short}"), Some(Value::String(short)))
+            }
+        };
+        emit_mcp_activity(
+            &self.app,
+            build_mcp_activity_event(
+                kind,
+                &method_upper,
+                path,
+                resource,
+                resource_id,
+                status_code,
+                ok,
+                duration_ms,
+                fields,
+                summary,
+                detail,
+            ),
+        );
+        result
     }
 
     fn send_http(&self, method: &str, url: &str, headers: Vec<(String, String)>, body: Option<String>) -> Result<Value, String> {
-        let req_method = reqwest::Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
-            .map_err(|e| format!("Invalid HTTP method: {e}"))?;
-        let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL: {e}"))?;
-        if parsed.scheme() != "http" && parsed.scheme() != "https" {
-            return Err("Only http:// and https:// URLs are allowed.".to_string());
-        }
+        let method_upper = method.trim().to_ascii_uppercase();
         let started = std::time::Instant::now();
-        let client = reqwest::Client::builder()
-            .connect_timeout(SEND_CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
-            .build()
-            .map_err(|e| format!("Could not create HTTP client: {e}"))?;
-        tauri::async_runtime::block_on(async move {
-            let mut req = client.request(req_method, parsed);
-            for (k, v) in headers {
-                if let (Ok(name), Ok(val)) = (
-                    reqwest::header::HeaderName::from_bytes(k.as_bytes()),
-                    reqwest::header::HeaderValue::from_str(&v),
-                ) {
-                    req = req.header(name, val);
+        let result: Result<(u16, Value), String> = (|| {
+            let req_method = reqwest::Method::from_bytes(method_upper.as_bytes())
+                .map_err(|e| format!("Invalid HTTP method: {e}"))?;
+            let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL: {e}"))?;
+            if parsed.scheme() != "http" && parsed.scheme() != "https" {
+                return Err("Only http:// and https:// URLs are allowed.".to_string());
+            }
+            let client = reqwest::Client::builder()
+                .connect_timeout(SEND_CONNECT_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+                .build()
+                .map_err(|e| format!("Could not create HTTP client: {e}"))?;
+            tauri::async_runtime::block_on(async move {
+                let mut req = client.request(req_method, parsed);
+                for (k, v) in headers {
+                    if let (Ok(name), Ok(val)) = (
+                        reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                        reqwest::header::HeaderValue::from_str(&v),
+                    ) {
+                        req = req.header(name, val);
+                    }
                 }
-            }
-            if let Some(b) = body {
-                req = req.body(b);
-            }
-            let mut resp = req.send().await.map_err(|e| format!("Request failed: {e}"))?;
-            let status = resp.status().as_u16();
-            let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
-            let resp_headers: Vec<Value> = resp
-                .headers()
-                .iter()
-                .map(|(k, v)| serde_json::json!({ "key": k.as_str(), "value": v.to_str().unwrap_or("") }))
-                .collect();
-            let mut buf = Vec::new();
-            while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Failed reading body: {e}"))? {
-                if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                    return Err(format!("Response exceeded {} MB limit.", MAX_RESPONSE_BYTES / (1024 * 1024)));
+                if let Some(b) = body {
+                    req = req.body(b);
                 }
-                buf.extend_from_slice(&chunk);
+                let mut resp = req.send().await.map_err(|e| format!("Request failed: {e}"))?;
+                let status = resp.status().as_u16();
+                let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
+                let resp_headers: Vec<Value> = resp
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| serde_json::json!({ "key": k.as_str(), "value": v.to_str().unwrap_or("") }))
+                    .collect();
+                let mut buf = Vec::new();
+                while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Failed reading body: {e}"))? {
+                    if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                        return Err(format!("Response exceeded {} MB limit.", MAX_RESPONSE_BYTES / (1024 * 1024)));
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                let duration_ms = started.elapsed().as_millis() as u64;
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                Ok((
+                    status,
+                    serde_json::json!({
+                        "status": status,
+                        "status_text": status_text,
+                        "headers": resp_headers,
+                        "body": text,
+                        "size_bytes": buf.len(),
+                        "duration_ms": duration_ms,
+                    }),
+                ))
+            })
+        })();
+
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match result {
+            Ok((status, payload)) => {
+                let ok = status < 400;
+                let summary = format!("{method_upper} {url} → {status} ({duration_ms} ms)");
+                emit_mcp_activity(
+                    &self.app,
+                    build_mcp_activity_event(
+                        "send",
+                        &method_upper,
+                        url,
+                        "http",
+                        None,
+                        Some(status),
+                        ok,
+                        duration_ms,
+                        Vec::new(),
+                        summary,
+                        None,
+                    ),
+                );
+                Ok(payload)
             }
-            let duration_ms = started.elapsed().as_millis() as u64;
-            let text = String::from_utf8_lossy(&buf).into_owned();
-            Ok(serde_json::json!({
-                "status": status,
-                "status_text": status_text,
-                "headers": resp_headers,
-                "body": text,
-                "size_bytes": buf.len(),
-                "duration_ms": duration_ms,
-            }))
-        })
+            Err(err) => {
+                let short = truncate_mcp_str(&err);
+                let summary = format!("{method_upper} {url} — {short}");
+                emit_mcp_activity(
+                    &self.app,
+                    build_mcp_activity_event(
+                        "send",
+                        &method_upper,
+                        url,
+                        "http",
+                        None,
+                        None,
+                        false,
+                        duration_ms,
+                        Vec::new(),
+                        summary,
+                        Some(Value::String(short)),
+                    ),
+                );
+                Err(err)
+            }
+        }
     }
 
     fn log_console(&self, method: &str, url: &str, status: Option<u16>, note: &str) {
@@ -1635,6 +1876,20 @@ fn mcp_rotate_token(app: tauri::AppHandle, state: State<'_, AppState>) -> Result
     if cfg.enabled {
         sync_mcp_server(&app, &state, &cfg);
     }
+    Ok(state.mcp_server.status(&cfg))
+}
+
+#[tauri::command]
+fn mcp_stop(state: State<'_, AppState>) -> Result<mcp::McpStatus, String> {
+    let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+    let (save_res, cfg) = {
+        let mut guard = state.mcp_config.lock().map_err(|_| "MCP config lock failed.".to_string())?;
+        guard.enabled = false;
+        let save_res = mcp::save_config(dir.as_deref(), &guard);
+        (save_res, guard.clone())
+    };
+    state.mcp_server.stop();
+    save_res?;
     Ok(state.mcp_server.status(&cfg))
 }
 
@@ -1794,7 +2049,8 @@ fn main() {
             install_update,
             mcp_status,
             mcp_update_config,
-            mcp_rotate_token
+            mcp_rotate_token,
+            mcp_stop
         ])
         .run(tauri::generate_context!())
         .expect("error while running Dakiya");
@@ -2018,5 +2274,73 @@ mod send_timeout_tests {
         let url = trickle_server(2, Duration::from_millis(1500));
         let result = tauri::async_runtime::block_on(async { client(Duration::from_millis(500)).get(url).send().await?.text().await });
         assert!(result.unwrap_err().is_timeout());
+    }
+}
+
+#[cfg(test)]
+mod mcp_activity_tests {
+    use super::{parse_mcp_api_target, sanitize_mcp_value, MCP_MAX_DETAIL_STR, MCP_SECRET_MASK};
+    use serde_json::json;
+
+    #[test]
+    fn sanitize_mcp_value_masks_secrets_and_preserves_non_secrets() {
+        let long_text = "a".repeat(MCP_MAX_DETAIL_STR + 50);
+        let input = json!({
+            "name": "Get users",
+            "auth_config": {
+                "type": "bearer",
+                "token": "eyJhbGciOiJIUzI1NiJ9.secret"
+            },
+            "password": "hunter2",
+            "api_key": "k-123",
+            "apikey": "k-456",
+            "headers": [
+                { "key": "X-Api-Key", "value": "sk-live-secret" },
+                { "key": "Authorization", "value": "Bearer abc" },
+                { "key": "Cookie", "value": "session=xyz" },
+                { "key": "Accept", "value": "application/json" }
+            ],
+            "variables": [
+                { "key": "CUSTOM_VAL", "value": "top-secret", "is_secret": true },
+                { "key": "EMPTY_SECRET", "value": "", "is_secret": true },
+                { "key": "baseUrl", "value": "https://api.example.com", "is_secret": false }
+            ],
+            "notes": long_text
+        });
+
+        let out = sanitize_mcp_value(&input);
+        assert_eq!(out["name"], "Get users");
+        assert_eq!(out["auth_config"]["type"], "bearer");
+        assert_eq!(out["auth_config"]["token"], MCP_SECRET_MASK);
+        assert_eq!(out["password"], MCP_SECRET_MASK);
+        assert_eq!(out["api_key"], MCP_SECRET_MASK);
+        assert_eq!(out["apikey"], MCP_SECRET_MASK);
+
+        assert_eq!(out["headers"][0]["key"], "X-Api-Key");
+        assert_eq!(out["headers"][0]["value"], MCP_SECRET_MASK);
+        assert_eq!(out["headers"][1]["value"], MCP_SECRET_MASK);
+        assert_eq!(out["headers"][2]["value"], MCP_SECRET_MASK);
+        assert_eq!(out["headers"][3]["key"], "Accept");
+        assert_eq!(out["headers"][3]["value"], "application/json");
+
+        assert_eq!(out["variables"][0]["key"], "CUSTOM_VAL");
+        assert_eq!(out["variables"][0]["value"], MCP_SECRET_MASK);
+        assert_eq!(out["variables"][0]["is_secret"], true);
+        assert_eq!(out["variables"][1]["value"], "");
+        assert_eq!(out["variables"][2]["key"], "baseUrl");
+        assert_eq!(out["variables"][2]["value"], "https://api.example.com");
+
+        let notes = out["notes"].as_str().unwrap();
+        assert!(notes.ends_with('…'));
+        assert_eq!(notes.chars().count(), MCP_MAX_DETAIL_STR + 1);
+    }
+
+    #[test]
+    fn parse_mcp_api_target_extracts_resource_and_id() {
+        assert_eq!(parse_mcp_api_target("/api/requests/2/"), ("requests", Some(2)));
+        assert_eq!(parse_mcp_api_target("/api/saved-responses/?collection=1"), ("saved-responses", None));
+        assert_eq!(parse_mcp_api_target("/api/workspaces/"), ("workspaces", None));
+        assert_eq!(parse_mcp_api_target("/api/variables/42/"), ("variables", Some(42)));
+        assert_eq!(parse_mcp_api_target("/api/environments/7/"), ("environments", Some(7)));
     }
 }

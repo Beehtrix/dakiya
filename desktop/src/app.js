@@ -519,7 +519,10 @@
     }
     if (changed) renderAll();
   }
-  window.addEventListener("focus", () => refreshShares().catch(() => {}));
+  window.addEventListener("focus", () => {
+    refreshShares().catch(() => {});
+    refreshMcpStatus().catch(() => {});
+  });
 
   async function loadWorkspaces(preferId) {
     S.workspaces = await api("GET", "/api/workspaces/");
@@ -752,6 +755,7 @@
     responseView = null;
     syncPresence();
     // The log may hold another account's requests and responses.
+    resetMcpState();
     clearConsole();
     toggleConsole(false);
     closePopover();
@@ -991,6 +995,9 @@
   // the request changed since (for example renamed from the sidebar).
   function openRequest(request) {
     stashActiveTab();
+    if (MCP.conflict && String(MCP.conflict.requestId) !== String(request.id)) {
+      MCP.conflict = null;
+    }
     S.page = "request";
     let tab = S.tabs.find((t) => t.id === request.id);
     if (!tab) {
@@ -5465,12 +5472,14 @@
     renderTabs();
     renderSelectors();
     renderRequestBar();
+    renderMcpConflictBanner();
     renderRequestPanel();
     renderResponse();
     renderSnippet();
     renderNotes();
     renderSaveState();
     renderTitlebar();
+    renderMcpPill();
     syncPresence();
   }
 
@@ -5520,8 +5529,10 @@
     const renaming = isRenaming("collection", c.id);
     const row = el(
       renaming ? "div" : "button",
-      renaming ? { class: "tree-row collection-row renaming" } : {
-        class: "tree-row collection-row" + (current ? " current" : ""),
+      renaming ? { class: "tree-row collection-row renaming" + mcpPulseClass("collections", c.id), "data-mcp-res": "collections", "data-mcp-id": String(c.id) } : {
+        class: "tree-row collection-row" + (current ? " current" : "") + mcpPulseClass("collections", c.id),
+        "data-mcp-res": "collections",
+        "data-mcp-id": String(c.id),
         onkeydown: (e) => {
           if (e.key === "F2" && edit) renameCollection(c);
         },
@@ -5582,8 +5593,10 @@
     const renaming = isRenaming("folder", folder.id);
     const row = el(
       renaming ? "div" : "button",
-      renaming ? { class: "tree-row folder-row renaming" } : {
-        class: "tree-row folder-row",
+      renaming ? { class: "tree-row folder-row renaming" + mcpPulseClass("folders", folder.id), "data-mcp-res": "folders", "data-mcp-id": String(folder.id) } : {
+        class: "tree-row folder-row" + mcpPulseClass("folders", folder.id),
+        "data-mcp-res": "folders",
+        "data-mcp-id": String(folder.id),
         onkeydown: (e) => {
           if (e.key === "F2" && edit) renameFolder(folder);
         },
@@ -5655,13 +5668,16 @@
       { label: "Delete", danger: true, disabled: !edit, action: () => deleteRequest(r) },
     ]);
     const methodTag = el("span", { class: `method-tag m-${r.method}` }, r.method === "DELETE" ? "DEL" : r.method === "OPTIONS" ? "OPT" : r.method);
+    const reqPulse = mcpPulseClass("requests", r.id);
     const row = renaming
-      ? el("div", { class: "tree-row request-item renaming" }, toggle, methodTag, nameLabel("request", r.id, r.name))
+      ? el("div", { class: "tree-row request-item renaming" + reqPulse, "data-mcp-res": "requests", "data-mcp-id": String(r.id) }, toggle, methodTag, nameLabel("request", r.id, r.name))
       : saved.length
         ? el(
             "div",
             {
-              class: "tree-row request-item" + (active ? " active" : ""),
+              class: "tree-row request-item" + (active ? " active" : "") + reqPulse,
+              "data-mcp-res": "requests",
+              "data-mcp-id": String(r.id),
               title: r.name,
               oncontextmenu: reqMenu,
             },
@@ -5683,7 +5699,9 @@
         : el(
             "button",
             {
-              class: "tree-row request-item" + (active ? " active" : ""),
+              class: "tree-row request-item" + (active ? " active" : "") + reqPulse,
+              "data-mcp-res": "requests",
+              "data-mcp-id": String(r.id),
               onkeydown: (e) => {
                 if (e.key === "F2" && edit) renameRequest(r);
               },
@@ -5710,8 +5728,10 @@
           indent(
             el(
               isRenaming("saved", x.id) ? "div" : "button",
-              isRenaming("saved", x.id) ? { class: "tree-row saved-item renaming" } : {
-                class: "tree-row saved-item" + (current ? " active" : ""),
+              isRenaming("saved", x.id) ? { class: "tree-row saved-item renaming" + mcpPulseClass("saved-responses", x.id), "data-mcp-res": "saved-responses", "data-mcp-id": String(x.id) } : {
+                class: "tree-row saved-item" + (current ? " active" : "") + mcpPulseClass("saved-responses", x.id),
+                "data-mcp-res": "saved-responses",
+                "data-mcp-id": String(x.id),
                 onkeydown: (e) => {
                   if (e.key === "F2" && edit) renameSaved(x);
                 },
@@ -6546,7 +6566,7 @@
                   `Ignore certificate errors for ${hostOf(f.sent.url)}`,
                 )
               : null,
-            el("button", { class: "btn-link", type: "button", onclick: () => toggleConsole(true) }, "Show details in the console"),
+            el("button", { class: "btn-link", type: "button", onclick: () => toggleConsole(true, "network") }, "Show details in the console"),
           ),
         ),
       );
@@ -7123,6 +7143,7 @@
   const CON = {
     entries: [],
     open: false,
+    view: "network", // "network" | "mcp"
     filter: "",
     errorsOnly: false,
     expanded: new Set(),
@@ -7131,6 +7152,543 @@
     seq: 0,
     height: Math.min(Math.max(Number(localStorage.getItem("dk.console.height")) || 260, 120), 800),
   };
+
+  // ---------- MCP live activity, status pill, sync & conflict protection ----------
+
+  const MCP_MAX = 200;
+  const MCP_PULSE_MS = 2300;
+  const MCP_PILL_PULSE_MS = 4000;
+  const MCP_SYNC_DEBOUNCE_MS = 150;
+  const MCP = {
+    status: null,
+    running: false,
+    stopping: false,
+    events: [],
+    expanded: new Set(),
+    seq: 0,
+    activityPulse: false,
+    pulseTimer: null,
+    pulsing: new Map(), // "resource:id" -> timeout id
+    syncTimer: null,
+    syncInFlight: false,
+    pendingResources: new Set(),
+    pendingPulses: [],
+    pendingOpenReqPatch: null,
+    conflict: null, // { requestId, request, fields, ts }
+    lastStatusCheck: 0,
+  };
+
+  function normalizeMcpResource(res) {
+    const r = String(res || "").toLowerCase().trim().replace(/_/g, "-");
+    if (r === "workspace" || r === "workspaces") return "workspaces";
+    if (r === "collection" || r === "collections") return "collections";
+    if (r === "folder" || r === "folders") return "folders";
+    if (r === "request" || r === "requests") return "requests";
+    if (r === "environment" || r === "environments") return "environments";
+    if (r === "variable" || r === "variables") return "variables";
+    if (r === "saved-response" || r === "saved-responses" || r === "saved") return "saved-responses";
+    return r;
+  }
+
+  function mcpPulseClass(resource, id) {
+    const key = `${resource}:${id}`;
+    return MCP.pulsing.has(key) ? " mcp-pulse" : "";
+  }
+
+  function triggerMcpPulse(resource, id) {
+    const norm = normalizeMcpResource(resource);
+    if (!norm || id === null || id === undefined || id === "") return;
+    const sid = String(id);
+    const key = `${norm}:${sid}`;
+    const prev = MCP.pulsing.get(key);
+    if (prev) clearTimeout(prev);
+
+    const nodes = document.querySelectorAll(`[data-mcp-res="${CSS.escape(norm)}"][data-mcp-id="${CSS.escape(sid)}"]`);
+    for (const n of nodes) {
+      n.classList.remove("mcp-pulse");
+      // Force reflow so rapid consecutive updates restart the pulse animation cleanly.
+      void n.offsetWidth;
+      n.classList.add("mcp-pulse");
+    }
+
+    const timer = setTimeout(() => {
+      MCP.pulsing.delete(key);
+      const stale = document.querySelectorAll(`[data-mcp-res="${CSS.escape(norm)}"][data-mcp-id="${CSS.escape(sid)}"]`);
+      for (const n of stale) n.classList.remove("mcp-pulse");
+    }, MCP_PULSE_MS);
+    MCP.pulsing.set(key, timer);
+  }
+
+  function applyMcpStatus(st) {
+    if (!st || typeof st !== "object") return;
+    MCP.status = st;
+    MCP.running = !!st.running;
+    if (!MCP.running) {
+      MCP.activityPulse = false;
+      clearTimeout(MCP.pulseTimer);
+      MCP.pulseTimer = null;
+    }
+    renderMcpPill();
+  }
+
+  async function refreshMcpStatus(force = false) {
+    const now = Date.now();
+    if (!force && now - MCP.lastStatusCheck < 5000) return;
+    MCP.lastStatusCheck = now;
+    try {
+      const st = await invoke("mcp_status");
+      applyMcpStatus(st);
+    } catch {
+      // Ignore quietly outside Tauri or if unavailable.
+    }
+  }
+
+  async function stopMcpServer() {
+    if (MCP.stopping) return;
+    MCP.stopping = true;
+    renderMcpPill();
+    try {
+      const res = await invoke("mcp_stop");
+      if (res && typeof res === "object" && "running" in res) {
+        applyMcpStatus(res);
+      } else {
+        MCP.running = false;
+        MCP.activityPulse = false;
+        clearTimeout(MCP.pulseTimer);
+        MCP.pulseTimer = null;
+        if (MCP.status) MCP.status = { ...MCP.status, running: false, enabled: false };
+      }
+      toast("MCP server stopped", "ok", 2200);
+    } catch (err) {
+      toast(errText(err), "error");
+    } finally {
+      MCP.stopping = false;
+      renderMcpPill();
+    }
+  }
+
+  function clearMcpActivity() {
+    MCP.events = [];
+    MCP.expanded.clear();
+    renderMcpPill();
+    renderConsole();
+  }
+
+  function resetMcpState() {
+    MCP.events = [];
+    MCP.expanded.clear();
+    MCP.conflict = null;
+    MCP.activityPulse = false;
+    clearTimeout(MCP.pulseTimer);
+    MCP.pulseTimer = null;
+    clearTimeout(MCP.syncTimer);
+    MCP.syncTimer = null;
+    MCP.pendingResources.clear();
+    MCP.pendingPulses = [];
+    MCP.pendingOpenReqPatch = null;
+    for (const timer of MCP.pulsing.values()) clearTimeout(timer);
+    MCP.pulsing.clear();
+    renderMcpPill();
+    renderMcpConflictBanner();
+  }
+
+  function renderMcpPill() {
+    const pill = $("mcp-pill");
+    const badge = $("mcp-badge");
+    const stopBtn = $("mcp-stop-btn");
+    if (!pill || !badge || !stopBtn) return;
+
+    const count = MCP.events.length;
+    pill.classList.toggle("on", MCP.running);
+    pill.classList.toggle("active-pulse", MCP.running && MCP.activityPulse);
+    pill.setAttribute("aria-pressed", String(CON.open && CON.view === "mcp"));
+    pill.title = MCP.running
+      ? "MCP server running — click to view activity"
+      : "MCP server stopped — click to configure";
+
+    badge.textContent = count > 99 ? "99+" : String(count);
+    badge.classList.toggle("hidden", count === 0);
+
+    stopBtn.classList.toggle("hidden", !MCP.running);
+    stopBtn.disabled = MCP.stopping;
+    stopBtn.textContent = MCP.stopping ? "Stopping…" : "Stop";
+  }
+
+  function renderMcpConflictBanner() {
+    const banner = $("mcp-conflict-banner");
+    if (!banner) return;
+    const c = MCP.conflict;
+    if (!c || !S.draft || String(S.draft.id) !== String(c.requestId) || S.savedView || S.page !== "request") {
+      banner.classList.add("hidden");
+      banner.replaceChildren();
+      return;
+    }
+
+    const fields = Array.isArray(c.fields) ? c.fields.filter(Boolean).slice(0, 6) : [];
+    const loadBtn = el(
+      "button",
+      {
+        class: "btn-secondary btn-small",
+        type: "button",
+        onclick: () => {
+          if (!MCP.conflict || !S.draft) return;
+          const fresh = MCP.conflict.request;
+          clearTimeout(saveTimer);
+          S.dirty = false;
+          S.saveError = false;
+          S.draft = fromApi(fresh);
+          upsertRequest(fresh);
+          const tab = S.tabs.find((t) => t.id === fresh.id);
+          if (tab) {
+            tab.name = fresh.name;
+            tab.method = fresh.method;
+          }
+          MCP.conflict = null;
+          renderMcpConflictBanner();
+          renderRequestBar();
+          renderRequestPanel();
+          renderSidebar();
+          renderTabs();
+          renderSnippet();
+          renderSaveState();
+          toast("Loaded agent's version", "ok", 2200);
+        },
+      },
+      "Load agent's version",
+    );
+    const keepBtn = el(
+      "button",
+      {
+        class: "btn-secondary btn-small",
+        type: "button",
+        onclick: () => {
+          MCP.conflict = null;
+          renderMcpConflictBanner();
+        },
+      },
+      "Keep mine",
+    );
+
+    banner.replaceChildren(
+      el("span", { class: "mcp-conflict-dot", "aria-hidden": "true" }),
+      el("span", {}, "MCP updated this request"),
+      fields.length
+        ? el(
+            "span",
+            { class: "mcp-conflict-fields" },
+            ...fields.map((f) => el("span", { class: "mcp-field-chip" }, String(f))),
+          )
+        : null,
+      el("span", { class: "mcp-conflict-actions" }, loadBtn, keepBtn),
+    );
+    banner.classList.remove("hidden");
+  }
+
+  function mcpEventDate(ts) {
+    if (ts instanceof Date) return ts;
+    if (typeof ts === "number" && Number.isFinite(ts)) {
+      return new Date(ts < 1e12 ? ts * 1000 : ts);
+    }
+    if (typeof ts === "string" && ts) {
+      const parsed = new Date(ts);
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    return new Date();
+  }
+
+  function onMcpActivity(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (!S.me) return;
+
+    if (!MCP.running) MCP.running = true;
+    MCP.activityPulse = true;
+    clearTimeout(MCP.pulseTimer);
+    MCP.pulseTimer = setTimeout(() => {
+      MCP.activityPulse = false;
+      renderMcpPill();
+    }, MCP_PILL_PULSE_MS);
+
+    MCP.seq += 1;
+    const ev = {
+      id: payload.id !== undefined && payload.id !== null ? String(payload.id) : `mcp-${MCP.seq}`,
+      ts: payload.ts,
+      kind: String(payload.kind || "read").toLowerCase(),
+      method: String(payload.method || "").toUpperCase(),
+      target: String(payload.target || ""),
+      resource: payload.resource ? String(payload.resource) : "",
+      resource_id: payload.resource_id !== undefined && payload.resource_id !== null ? payload.resource_id : null,
+      status: payload.status,
+      ok: payload.ok !== false,
+      duration_ms: payload.duration_ms,
+      fields: Array.isArray(payload.fields) ? payload.fields.map(String) : [],
+      summary: String(payload.summary || ""),
+      detail: payload.detail,
+    };
+
+    MCP.events.push(ev);
+    if (MCP.events.length > MCP_MAX) {
+      const dropped = MCP.events.splice(0, MCP.events.length - MCP_MAX);
+      for (const d of dropped) MCP.expanded.delete(d.id);
+    }
+
+    renderMcpPill();
+    if (CON.open && CON.view === "mcp") renderConsole();
+
+    if (ev.kind === "write" && ev.ok === true) {
+      queueMcpSync(ev);
+    }
+  }
+
+  function queueMcpSync(ev) {
+    const resource = normalizeMcpResource(ev.resource);
+    if (resource) MCP.pendingResources.add(resource);
+    if (resource && ev.resource_id !== null && ev.resource_id !== undefined && ev.resource_id !== "") {
+      MCP.pendingPulses.push({ resource, id: ev.resource_id });
+    }
+    if (
+      resource === "requests" &&
+      ev.method === "PATCH" &&
+      S.draft &&
+      S.draft.id !== null &&
+      S.draft.id !== undefined &&
+      ev.resource_id !== null &&
+      String(S.draft.id) === String(ev.resource_id)
+    ) {
+      const mergedFields = MCP.pendingOpenReqPatch
+        ? [...new Set([...(MCP.pendingOpenReqPatch.fields || []), ...(ev.fields || [])])]
+        : [...(ev.fields || [])];
+      MCP.pendingOpenReqPatch = { id: S.draft.id, fields: mergedFields, ts: ev.ts || new Date().toISOString() };
+    }
+
+    clearTimeout(MCP.syncTimer);
+    MCP.syncTimer = setTimeout(() => {
+      flushMcpSync().catch(() => {});
+    }, MCP_SYNC_DEBOUNCE_MS);
+  }
+
+  async function flushMcpSync() {
+    if (!S.me) return;
+    if (MCP.syncInFlight) return;
+    if (!MCP.pendingResources.size && !MCP.pendingOpenReqPatch && !MCP.pendingPulses.length) return;
+
+    MCP.syncInFlight = true;
+    const resources = new Set(MCP.pendingResources);
+    const pulses = MCP.pendingPulses.splice(0);
+    const openReqPatch = MCP.pendingOpenReqPatch;
+    MCP.pendingResources.clear();
+    MCP.pendingOpenReqPatch = null;
+
+    let sidebarDirty = false;
+    let selectorsDirty = false;
+    let tabsDirty = false;
+    let envPageDirty = false;
+    let allWsDirty = false;
+
+    try {
+      if (resources.has("workspaces")) {
+        const list = await api("GET", "/api/workspaces/");
+        if (!S.me) return;
+        S.workspaces = list;
+        if (S.workspace) {
+          const fresh = list.find((w) => w.id === S.workspace.id);
+          if (!fresh) {
+            const oldName = S.workspace.name;
+            clearTimeout(saveTimer);
+            S.workspace = null;
+            S.collections = [];
+            S.collection = null;
+            S.folders = [];
+            S.requests = [];
+            S.saved = [];
+            S.draft = null;
+            S.savedView = null;
+            S.response = null;
+            S.lastSent = null;
+            S.environments = [];
+            S.environment = null;
+            S.envVars = [];
+            S.collVars = [];
+            S.tabs = [];
+            S.dirty = false;
+            S.saveError = false;
+            MCP.conflict = null;
+            S.page = "request";
+            toast(`Workspace "${oldName}" was removed by MCP.`, "info");
+          } else {
+            S.workspace = fresh;
+          }
+        }
+        sidebarDirty = true;
+        selectorsDirty = true;
+        if (S.page === "allws") allWsDirty = true;
+      }
+
+      if (resources.has("collections") && S.workspace) {
+        const wsId = S.workspace.id;
+        await refreshCollections();
+        if (!S.me || !S.workspace || S.workspace.id !== wsId) return;
+        S.tabs = S.tabs.filter((t) => t.kind === "page" || S.collections.some((c) => c.id === t.collectionId));
+        if (!S.collection) {
+          S.folders = [];
+          S.requests = [];
+          S.saved = [];
+          if (!S.dirty) {
+            S.draft = null;
+            S.savedView = null;
+            S.response = null;
+            S.lastSent = null;
+            MCP.conflict = null;
+          }
+        }
+        sidebarDirty = true;
+        selectorsDirty = true;
+        tabsDirty = true;
+      }
+
+      if (resources.has("folders") && S.collection) {
+        const colId = S.collection.id;
+        const folders = await api("GET", `/api/folders/?collection=${colId}`);
+        if (!S.me || !S.collection || S.collection.id !== colId) return;
+        S.folders = folders;
+        sidebarDirty = true;
+        selectorsDirty = true;
+      }
+
+      if (resources.has("requests") && S.collection) {
+        const colId = S.collection.id;
+        const requests = await api("GET", `/api/requests/?collection=${colId}`);
+        if (!S.me || !S.collection || S.collection.id !== colId) return;
+        const activeId = S.draft && S.draft.id;
+        const keepActiveLocal = activeId && (S.dirty || S.saving);
+        const prevActiveRow = keepActiveLocal ? S.requests.find((r) => r.id === activeId) : null;
+        S.requests = requests;
+        if (keepActiveLocal && prevActiveRow) {
+          const freshActive = S.requests.find((r) => r.id === activeId);
+          if (freshActive) {
+            freshActive.name = prevActiveRow.name;
+            freshActive.method = prevActiveRow.method;
+            freshActive.folder = prevActiveRow.folder;
+          }
+        }
+        for (const tab of S.tabs) {
+          if (tab.kind === "page") continue;
+          if (keepActiveLocal && tab.id === activeId) continue;
+          const row = S.requests.find((r) => r.id === tab.id);
+          if (row) {
+            tab.name = row.name;
+            tab.method = row.method;
+          }
+        }
+        if (activeId && !openReqPatch && !S.requests.some((r) => r.id === activeId)) {
+          if (!S.dirty && !S.saving && !S.savedView) {
+            S.draft = null;
+            S.response = null;
+            S.lastSent = null;
+            MCP.conflict = null;
+            S.tabs = S.tabs.filter((t) => t.id !== activeId);
+            renderRequestBar();
+            renderRequestPanel();
+            renderResponse();
+            renderSnippet();
+            renderSaveState();
+            toast("Current request was deleted by MCP", "info", 2800);
+          } else {
+            toast("Current request was deleted by MCP — your unsaved edits remain open.", "info", 4000);
+          }
+        }
+        sidebarDirty = true;
+        tabsDirty = true;
+      }
+
+      if (openReqPatch && S.draft && String(S.draft.id) === String(openReqPatch.id)) {
+        const reqId = openReqPatch.id;
+        const fresh = await api("GET", `/api/requests/${reqId}/`);
+        if (!S.me || !S.draft || String(S.draft.id) !== String(reqId)) return;
+        if (!S.dirty && !S.saving) {
+          MCP.conflict = null;
+          S.draft = fromApi(fresh);
+          upsertRequest(fresh);
+          const tab = S.tabs.find((t) => t.id === fresh.id);
+          if (tab) {
+            tab.name = fresh.name;
+            tab.method = fresh.method;
+          }
+          renderMcpConflictBanner();
+          renderRequestBar();
+          renderRequestPanel();
+          renderSnippet();
+          renderSaveState();
+          sidebarDirty = true;
+          tabsDirty = true;
+          toast("Updated by MCP", "info", 2400);
+        } else {
+          MCP.conflict = {
+            requestId: fresh.id,
+            request: fresh,
+            fields: openReqPatch.fields,
+            ts: openReqPatch.ts,
+          };
+          renderMcpConflictBanner();
+        }
+      }
+
+      if (resources.has("environments") && S.workspace) {
+        const wsId = S.workspace.id;
+        await refreshEnvironments();
+        if (!S.me || !S.workspace || S.workspace.id !== wsId) return;
+        selectorsDirty = true;
+        if (S.page === "env") {
+          if (!envScopeValid(S.envScope)) S.envScope = defaultEnvScope();
+          if (varTimers.size === 0) {
+            await loadEnvPageVars();
+            if (!S.me) return;
+          }
+          envPageDirty = true;
+        }
+      }
+
+      if (resources.has("variables")) {
+        if (S.environment) await loadEnvVars();
+        if (!S.me) return;
+        if (S.collection) await loadCollVars();
+        if (!S.me) return;
+        if (S.page === "env" && varTimers.size === 0) {
+          await loadEnvPageVars();
+          if (!S.me) return;
+          envPageDirty = true;
+        }
+        const urlEl = $("url");
+        if (urlEl && urlEl.paintVars) urlEl.paintVars();
+      }
+
+      if (resources.has("saved-responses") && S.collection) {
+        const colId = S.collection.id;
+        const saved = await api("GET", `/api/saved-responses/?collection=${colId}`);
+        if (!S.me || !S.collection || S.collection.id !== colId) return;
+        S.saved = saved;
+        sidebarDirty = true;
+      }
+
+      if (sidebarDirty) renderSidebar();
+      if (selectorsDirty) renderSelectors();
+      if (tabsDirty) renderTabs();
+      if (envPageDirty) renderEnvPage();
+      if (allWsDirty) renderAllWorkspaces();
+      renderMcpConflictBanner();
+
+      for (const p of pulses) triggerMcpPulse(p.resource, p.id);
+    } catch {
+      // Avoid noisy background toasts if a transient read fails during rapid MCP bursts.
+    } finally {
+      MCP.syncInFlight = false;
+      if (MCP.pendingResources.size || MCP.pendingOpenReqPatch || MCP.pendingPulses.length) {
+        clearTimeout(MCP.syncTimer);
+        MCP.syncTimer = setTimeout(() => {
+          flushMcpSync().catch(() => {});
+        }, MCP_SYNC_DEBOUNCE_MS);
+      }
+    }
+  }
 
   function entryFailed(e) {
     return !!e.error || (e.response && e.response.status >= 400);
@@ -7159,9 +7717,11 @@
     renderConsole();
   }
 
-  function toggleConsole(force) {
+  function toggleConsole(force, view) {
+    if (view === "network" || view === "mcp") CON.view = view;
     CON.open = typeof force === "boolean" ? force : !CON.open;
-    if (CON.open) CON.unseen = 0;
+    if (CON.open && CON.view === "network") CON.unseen = 0;
+    renderMcpPill();
     renderConsole();
     if (CON.open) {
       const last = $("console-panel").querySelector(".con-list");
@@ -7333,20 +7893,212 @@
     return el("div", { class: "con-entry" }, head, open ? consoleDetails(e) : null);
   }
 
+  function mcpActivityDetails(ev) {
+    const detailText =
+      ev.detail === undefined || ev.detail === null
+        ? null
+        : typeof ev.detail === "string"
+          ? ev.detail
+          : JSON.stringify(ev.detail, null, 2);
+    const meta = [];
+    if (ev.method) meta.push(el("span", {}, "method ", el("strong", {}, ev.method)));
+    if (ev.target) meta.push(el("span", {}, "target ", el("strong", {}, ev.target)));
+    if (ev.resource) {
+      meta.push(
+        el(
+          "span",
+          {},
+          "resource ",
+          el("strong", {}, ev.resource_id !== null ? `${ev.resource} #${ev.resource_id}` : ev.resource),
+        ),
+      );
+    }
+    if (ev.status !== undefined && ev.status !== null && ev.status !== "") {
+      meta.push(el("span", {}, "status ", el("strong", {}, String(ev.status))));
+    }
+    if (ev.duration_ms !== undefined && ev.duration_ms !== null) {
+      meta.push(el("span", {}, "duration ", el("strong", {}, `${ev.duration_ms} ms`)));
+    }
+    const copy = el(
+      "button",
+      {
+        class: "btn-secondary btn-small",
+        type: "button",
+        onclick: () =>
+          run(async () => {
+            await copyText(detailText !== null ? detailText : JSON.stringify(ev, null, 2));
+            toast("MCP event copied", "ok");
+          }),
+      },
+      "Copy",
+    );
+    return el(
+      "div",
+      { class: "con-details" },
+      meta.length ? el("div", { class: "mcp-act-meta" }, ...meta) : null,
+      detailText !== null
+        ? consoleSection("Detail", el("pre", { class: "con-pre" }, detailText))
+        : el("p", { class: "muted con-none" }, "No additional detail."),
+      el("div", { class: "con-actions" }, copy),
+    );
+  }
+
+  function mcpActivityRow(ev) {
+    const open = MCP.expanded.has(ev.id);
+    const kind = ev.kind === "write" || ev.kind === "send" ? ev.kind : "read";
+    const statusLabel =
+      ev.status !== undefined && ev.status !== null && ev.status !== ""
+        ? String(ev.status)
+        : ev.ok
+          ? "ok"
+          : "err";
+    const statusCls =
+      !ev.ok
+        ? "s-err"
+        : typeof ev.status === "number"
+          ? statusClass(ev.status)
+          : "s-ok";
+    const headline = ev.summary || ev.target || ev.resource || "MCP event";
+    const shownFields = ev.fields.slice(0, 4);
+    const moreFields = ev.fields.length - shownFields.length;
+
+    const head = el(
+      "button",
+      {
+        class: "con-row mcp-act-row" + (open ? " open" : "") + (!ev.ok ? " failed" : ""),
+        type: "button",
+        "aria-expanded": String(open),
+        onclick: () => {
+          if (MCP.expanded.has(ev.id)) MCP.expanded.delete(ev.id);
+          else MCP.expanded.add(ev.id);
+          renderConsole();
+        },
+      },
+      icon("chevron", "chev" + (open ? " open" : "")),
+      el("span", { class: "con-time" }, clockText(mcpEventDate(ev.ts))),
+      el("span", { class: `mcp-kind k-${kind}` }, kind.toUpperCase()),
+      el(
+        "span",
+        { class: "mcp-act-main", title: [ev.method, ev.target, ev.summary].filter(Boolean).join(" ") },
+        ev.method ? el("span", { class: "mcp-act-method" }, ev.method) : null,
+        el("span", { class: "mcp-act-summary" }, headline),
+        shownFields.length
+          ? el(
+              "span",
+              { class: "mcp-act-fields", title: ev.fields.join(", ") },
+              ...shownFields.map((f) => el("span", { class: "mcp-field-chip" }, f)),
+              moreFields > 0 ? el("span", { class: "mcp-field-chip" }, `+${moreFields}`) : null,
+            )
+          : null,
+      ),
+      el("span", { class: `status ${statusCls}` }, statusLabel),
+      el("span", { class: "con-num" }, ev.duration_ms !== undefined && ev.duration_ms !== null ? `${ev.duration_ms} ms` : ""),
+    );
+    return el("div", { class: "con-entry" }, head, open ? mcpActivityDetails(ev) : null);
+  }
+
   function renderConsole() {
     const panel = $("console-panel");
     const btn = $("console-btn");
     const badge = $("console-badge");
-    btn.classList.toggle("on", CON.open);
-    btn.setAttribute("aria-pressed", String(CON.open));
+    btn.classList.toggle("on", CON.open && CON.view === "network");
+    btn.setAttribute("aria-pressed", String(CON.open && CON.view === "network"));
     badge.textContent = CON.unseen > 99 ? "99+" : String(CON.unseen);
     badge.classList.toggle("hidden", !CON.unseen);
     panel.classList.toggle("hidden", !CON.open);
     if (!CON.open) {
       panel.replaceChildren();
+      renderMcpPill();
       return;
     }
     panel.style.setProperty("--console-h", `${CON.height}px`);
+
+    const list = panel.querySelector(".con-list");
+    const keepScroll = list ? list.scrollTop : null;
+    const atBottom = list ? list.scrollTop + list.clientHeight >= list.scrollHeight - 4 : true;
+
+    const handle = el("div", { class: "con-resize", title: "Drag to resize", "aria-hidden": "true" });
+    handle.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startH = CON.height;
+      const move = (m) => {
+        CON.height = Math.min(Math.max(startH + (startY - m.clientY), 120), window.innerHeight - 200);
+        panel.style.setProperty("--console-h", `${CON.height}px`);
+      };
+      const up = () => {
+        document.removeEventListener("mousemove", move);
+        document.removeEventListener("mouseup", up);
+        localStorage.setItem("dk.console.height", String(Math.round(CON.height)));
+      };
+      document.addEventListener("mousemove", move);
+      document.addEventListener("mouseup", up);
+    });
+
+    const tabs = el(
+      "div",
+      { class: "con-tabs", role: "tablist", "aria-label": "Console view" },
+      el(
+        "button",
+        {
+          class: "con-tab" + (CON.view === "network" ? " active" : ""),
+          type: "button",
+          role: "tab",
+          "aria-selected": String(CON.view === "network"),
+          onclick: () => {
+            CON.view = "network";
+            CON.unseen = 0;
+            renderMcpPill();
+            renderConsole();
+          },
+        },
+        "Network",
+        CON.unseen > 0 ? el("span", { class: "con-tab-badge err" }, CON.unseen > 99 ? "99+" : String(CON.unseen)) : null,
+      ),
+      el(
+        "button",
+        {
+          class: "con-tab" + (CON.view === "mcp" ? " active" : ""),
+          type: "button",
+          role: "tab",
+          "aria-selected": String(CON.view === "mcp"),
+          onclick: () => {
+            CON.view = "mcp";
+            renderMcpPill();
+            renderConsole();
+          },
+        },
+        "MCP Activity",
+        MCP.events.length > 0 ? el("span", { class: "con-tab-badge" }, MCP.events.length > 99 ? "99+" : String(MCP.events.length)) : null,
+      ),
+    );
+
+    if (CON.view === "mcp") {
+      const newList = el(
+        "div",
+        { class: "con-list" },
+        ...(MCP.events.length
+          ? MCP.events.map(mcpActivityRow)
+          : [el("p", { class: "muted con-empty" }, "Live MCP tool reads, writes, and sends appear here.")]),
+      );
+      panel.replaceChildren(
+        handle,
+        el(
+          "div",
+          { class: "con-head" },
+          tabs,
+          el("span", { class: "muted con-count" }, `${MCP.events.length} event${MCP.events.length === 1 ? "" : "s"}`),
+          el("span", { class: "grow" }),
+          el("button", { class: "btn-secondary btn-small", type: "button", disabled: !MCP.events.length, onclick: clearMcpActivity }, "Clear"),
+          el("button", { class: "btn-secondary btn-small", type: "button", onclick: openMcpDialog }, "Settings…"),
+          el("button", { class: "icon-btn", type: "button", title: `Close (${fmtShortcut("Ctrl+Alt+C")})`, "aria-label": "Close console", onclick: () => toggleConsole(false) }, "×"),
+        ),
+        newList,
+      );
+      newList.scrollTop = atBottom ? newList.scrollHeight : keepScroll || 0;
+      renderMcpPill();
+      return;
+    }
 
     const q = CON.filter.trim().toLowerCase();
     const rows = CON.entries.filter(
@@ -7354,9 +8106,6 @@
         (!CON.errorsOnly || entryFailed(e)) &&
         (!q || `${e.method} ${e.url} ${e.name || ""} ${e.error ? e.error.message : ""}`.toLowerCase().includes(q)),
     );
-    const list = panel.querySelector(".con-list");
-    const keepScroll = list ? list.scrollTop : null;
-    const atBottom = list ? list.scrollTop + list.clientHeight >= list.scrollHeight - 4 : true;
 
     const filter = el("input", {
       class: "kv-input con-filter",
@@ -7387,24 +8136,6 @@
       "Errors only",
     );
 
-    const handle = el("div", { class: "con-resize", title: "Drag to resize", "aria-hidden": "true" });
-    handle.addEventListener("mousedown", (ev) => {
-      ev.preventDefault();
-      const startY = ev.clientY;
-      const startH = CON.height;
-      const move = (m) => {
-        CON.height = Math.min(Math.max(startH + (startY - m.clientY), 120), window.innerHeight - 200);
-        panel.style.setProperty("--console-h", `${CON.height}px`);
-      };
-      const up = () => {
-        document.removeEventListener("mousemove", move);
-        document.removeEventListener("mouseup", up);
-        localStorage.setItem("dk.console.height", String(Math.round(CON.height)));
-      };
-      document.addEventListener("mousemove", move);
-      document.addEventListener("mouseup", up);
-    });
-
     const newList = el(
       "div",
       { class: "con-list" },
@@ -7417,7 +8148,7 @@
       el(
         "div",
         { class: "con-head" },
-        el("span", { class: "con-name" }, "Console"),
+        tabs,
         filter,
         errorsOnly,
         el("span", { class: "muted con-count" }, `${CON.entries.length} request${CON.entries.length === 1 ? "" : "s"}`),
@@ -7428,6 +8159,7 @@
       newList,
     );
     newList.scrollTop = atBottom ? newList.scrollHeight : keepScroll || 0;
+    renderMcpPill();
   }
 
 
@@ -7723,6 +8455,7 @@
           allowSend: overrides.allowSend !== undefined ? overrides.allowSend : !!st.allow_send,
         });
         state.status = next;
+        applyMcpStatus(next);
         state.portDraft = String(next.port || port);
         state.error = next.error || null;
       } catch (err) {
@@ -7746,6 +8479,7 @@
       try {
         const next = await invoke("mcp_rotate_token");
         state.status = next;
+        applyMcpStatus(next);
         state.portDraft = String(next.port || state.portDraft);
         state.error = next.error || null;
         toast("Token rotated", "ok");
@@ -8006,6 +8740,7 @@
       try {
         const next = await invoke("mcp_status");
         state.status = next;
+        applyMcpStatus(next);
         state.portDraft = String(next.port || 47891);
         state.error = next.error || null;
       } catch (err) {
@@ -8428,6 +9163,9 @@
         else if (id === "theme.system") setTheme("system");
         else if (id === "theme.picker") openThemePicker();
       });
+      window.__TAURI__.event.listen("mcp-activity", (event) => {
+        onMcpActivity(event.payload);
+      });
     }
     $("login-form").onsubmit = (e) => {
       e.preventDefault();
@@ -8494,7 +9232,20 @@
     $("send").onclick = () => run(() => (S.sending ? invoke("cancel_request") : send()));
     $("code-btn").onclick = () => setSnippetOpen(!SNIP.open);
     $("console-btn").title = `Console (${fmtShortcut("Ctrl+Alt+C")})`;
-    $("console-btn").onclick = () => toggleConsole();
+    $("console-btn").onclick = () => {
+      if (CON.open && CON.view === "mcp") toggleConsole(true, "network");
+      else toggleConsole();
+    };
+    $("mcp-pill").onclick = () => {
+      if (!MCP.running) {
+        openMcpDialog();
+        return;
+      }
+      if (CON.open && CON.view === "mcp") toggleConsole(false);
+      else toggleConsole(true, "mcp");
+    };
+    $("mcp-stop-btn").onclick = () => run(stopMcpServer);
+    renderMcpPill();
 
     document.addEventListener("keydown", (e) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -8627,6 +9378,7 @@
       setTimeout(() => checkForUpdates(false), 3000);
     }
     const last = loadLastPlace();
+    refreshMcpStatus(true).catch(() => {});
     try {
       await loadWorkspaces(last.workspace);
       await returnToLastPlace(last);
