@@ -107,6 +107,7 @@ fn enter_local_mode(state: State<'_, AppState>) -> Result<Value, String> {
     drop(ensure_local_store(&state)?);
     *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? = true;
     set_user(&state, Some("local".to_string()))?;
+    set_slot_local(&state, true);
     Ok(local::local_me())
 }
 
@@ -325,6 +326,7 @@ fn reset_session_for(state: &AppState, next: servers::ActiveServer) -> Result<()
         .local_mode
         .lock()
         .map_err(|_| "State lock failed.".to_string())? = false;
+    set_slot_local(state, false);
     Ok(())
 }
 
@@ -378,6 +380,28 @@ struct AccountsFile {
     /// Slot number (as text) to the account that slot used last.
     #[serde(default)]
     slots: BTreeMap<String, String>,
+    /// Slot numbers (as text) that last used Local Mode and should reopen straight into it.
+    #[serde(default)]
+    local_slots: BTreeSet<String>,
+}
+
+fn update_slot_local(file: &mut AccountsFile, slot: &str, enabled: bool) {
+    if enabled {
+        file.local_slots.insert(slot.to_string());
+        file.slots.remove(slot);
+    } else {
+        file.local_slots.remove(slot);
+    }
+}
+
+fn set_slot_local(state: &AppState, enabled: bool) {
+    if let Some(slot) = slot_key(state) {
+        update_accounts(state, |f| update_slot_local(f, &slot, enabled));
+    }
+}
+
+fn slot_prefers_local(file: &AccountsFile, slot: Option<&str>) -> bool {
+    slot.is_some_and(|k| file.local_slots.contains(k))
 }
 
 struct Instance {
@@ -528,6 +552,7 @@ fn activate(state: &AppState, username: &str, session: Session) -> Result<(), St
     set_user(state, Some(username.to_string()))?;
     if let Some(slot) = slot_key(state) {
         update_accounts(state, |f| {
+            f.local_slots.remove(&slot);
             f.slots.insert(slot, username.to_string());
         });
     }
@@ -584,11 +609,18 @@ async fn restore_session(state: State<'_, AppState>) -> Result<Option<Value>, St
         return Ok(Some(local::local_me()));
     }
     let file = read_accounts(&state);
-    let slot_account = slot_key(&state).and_then(|k| file.slots.get(&k).cloned());
+    let slot = slot_key(&state);
+    if slot_prefers_local(&file, slot.as_deref()) {
+        drop(ensure_local_store(&state)?);
+        *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? = true;
+        set_user(&state, Some("local".to_string()))?;
+        return Ok(Some(local::local_me()));
+    }
+    let slot_account = slot.as_deref().and_then(|k| file.slots.get(k).cloned());
     if let Some(username) = slot_account {
         return try_stored(&state, &username).await;
     }
-    if slot_key(&state).as_deref() == Some("0") || slot_key(&state).is_none() {
+    if slot.as_deref() == Some("0") || slot.is_none() {
         return migrate_legacy(&state).await;
     }
     Ok(None)
@@ -693,6 +725,7 @@ async fn logout(state: State<'_, AppState>) -> Result<(), String> {
     if *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? {
         *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? = false;
         set_user(&state, None)?;
+        set_slot_local(&state, false);
         return Ok(());
     }
     let server = current_server(&state)?;
@@ -2101,6 +2134,7 @@ fn save_server(
             .local_mode
             .lock()
             .map_err(|_| "State lock failed.".to_string())? = false;
+        set_slot_local(&state, false);
     } else if is_current && active_before.name.as_deref() != Some(profile.name.as_str()) {
         state
             .server
@@ -2160,6 +2194,7 @@ fn select_server(state: State<'_, AppState>, id: Option<String>) -> Result<serve
         .local_mode
         .lock()
         .map_err(|_| "State lock failed.".to_string())? = false;
+    set_slot_local(&state, false);
 
     build_servers_state(&state, cfg, true)
 }
@@ -2784,5 +2819,42 @@ mod external_url_tests {
                 "expected rejection for {bad}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod local_slot_tests {
+    use super::{slot_prefers_local, update_slot_local, AccountsFile};
+
+    #[test]
+    fn persists_local_mode_per_slot_without_username_collision() {
+        let mut file = AccountsFile::default();
+        file.slots.insert("0".to_string(), "alice".to_string());
+        file.slots.insert("1".to_string(), "local".to_string());
+
+        assert!(!slot_prefers_local(&file, Some("0")));
+        assert!(!slot_prefers_local(&file, Some("1")));
+        assert!(!slot_prefers_local(&file, None));
+
+        // Entering local mode on slot 0 sets local_slots["0"] and clears slots["0"], leaving slot 1 untouched.
+        update_slot_local(&mut file, "0", true);
+        assert!(slot_prefers_local(&file, Some("0")));
+        assert!(!file.slots.contains_key("0"));
+        assert!(!slot_prefers_local(&file, Some("1")));
+        assert_eq!(file.slots.get("1").map(String::as_str), Some("local"));
+
+        // Roundtrip serialization keeps existing schema compatible.
+        let json = serde_json::to_string(&file).unwrap();
+        let parsed: AccountsFile = serde_json::from_str(&json).unwrap();
+        assert!(slot_prefers_local(&parsed, Some("0")));
+        assert!(!slot_prefers_local(&parsed, Some("1")));
+
+        // Leaving local mode clears only slot 0.
+        update_slot_local(&mut file, "0", false);
+        assert!(!slot_prefers_local(&file, Some("0")));
+
+        // Older accounts.json files without local_slots deserialize cleanly.
+        let legacy: AccountsFile = serde_json::from_str(r#"{"accounts":["alice"],"slots":{"0":"alice"}}"#).unwrap();
+        assert!(!slot_prefers_local(&legacy, Some("0")));
     }
 }
