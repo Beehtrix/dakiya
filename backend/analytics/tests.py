@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone as dt_timezone
+from types import SimpleNamespace
 
 from django.utils import timezone
 
@@ -7,6 +8,7 @@ from workspaces.test_api import ApiTestBase, as_user
 
 from . import rollup
 from .models import HourlyUsage, RollupState, UsageEvent
+from .views import IsAnalyticsAdmin
 
 
 def admin(username="owner"):
@@ -56,6 +58,21 @@ class RecordSendTests(UsageTestBase):
     def test_extra_fields_such_as_url_are_ignored_not_stored(self):
         self.post("/api/usage/send/", self.editor, {"workspace": self.workspace.id, "method": "GET", "status": 200, "url": "https://secret.test/x?token=1"})
         self.assertFalse(any("secret" in str(v) for v in UsageEvent.objects.values().get().values()))
+
+    def test_zero_ids_are_permission_checked_not_treated_as_missing(self):
+        res_col = self.post(
+            "/api/usage/send/",
+            self.editor,
+            {"collection": 0, "workspace": self.workspace.id, "method": "GET", "status": 200},
+        )
+        res_ws = self.post(
+            "/api/usage/send/",
+            self.editor,
+            {"workspace": 0, "method": "GET", "status": 200},
+        )
+        self.assertEqual(res_col.status_code, 404)
+        self.assertEqual(res_ws.status_code, 404)
+        self.assertEqual(UsageEvent.objects.count(), 0)
 
 
 class PresenceEventTests(UsageTestBase):
@@ -113,6 +130,29 @@ class RollupTests(UsageTestBase):
         rollup.run()
         self.assertEqual(HourlyUsage.objects.get().requests, 1)
 
+    def test_overlap_window_picks_up_late_boundary_event_and_stays_idempotent(self):
+        t0 = datetime(2026, 1, 1, 10, 0, tzinfo=dt_timezone.utc)
+        UsageEvent.objects.create(
+            kind="send", user=self.editor, workspace=self.workspace, collection=self.collection, method="GET", status_class=2, created_at=t0 + timedelta(minutes=15)
+        )
+        rollup.run(now=t0 + timedelta(hours=1, minutes=2))
+        self.assertEqual(RollupState.objects.get(pk=1).done_until, t0 + timedelta(hours=1))
+        self.assertEqual(HourlyUsage.objects.get(hour=t0).requests, 1)
+
+        # Event committed late inside the previous boundary hour (before done_until).
+        UsageEvent.objects.create(
+            kind="send", user=self.editor, workspace=self.workspace, collection=self.collection, method="GET", status_class=2, created_at=t0 + timedelta(minutes=45)
+        )
+        rollup.run(now=t0 + timedelta(hours=1, minutes=10))
+        rollup.run(now=t0 + timedelta(hours=1, minutes=20))
+        rows = HourlyUsage.objects.filter(hour=t0)
+        self.assertEqual(rows.count(), 1)
+        self.assertEqual(rows.get().requests, 2)
+
+        # Backdated run does not move done_until backwards.
+        rollup.run(now=t0 + timedelta(minutes=30))
+        self.assertEqual(RollupState.objects.get(pk=1).done_until, t0 + timedelta(hours=1))
+
     def test_catches_up_after_a_long_gap(self):
         t0 = datetime(2026, 1, 1, 10, 20, tzinfo=dt_timezone.utc)
         UsageEvent.objects.create(kind="send", user=self.editor, workspace=self.workspace, method="GET", status_class=2, created_at=t0)
@@ -147,7 +187,10 @@ class DashboardTests(UsageTestBase):
 
     def test_admins_only(self):
         self.assertEqual(self.get_dashboard(as_user("editor", groups="dakiya-editors")).status_code, 403)
+        self.assertEqual(self.get_dashboard(as_user("beta_admin", groups="dakiya-admins,dakiya-beta-testers")).status_code, 403)
         self.assertIn(self.client.get("/api/analytics/").status_code, (401, 403))
+        beta_admin = SimpleNamespace(directory_groups=["dakiya-admins", "dakiya-beta-testers"])
+        self.assertFalse(IsAnalyticsAdmin().has_permission(SimpleNamespace(user=beta_admin), None))
 
     def test_not_ready_before_the_first_run(self):
         self.assertEqual(self.get_dashboard().json(), {"ready": False, "range_days": 30})
@@ -189,3 +232,18 @@ class DashboardTests(UsageTestBase):
         self.assertEqual(self.get_dashboard(query="?days=90").json()["requests"], 2)
         self.assertEqual(len(self.get_dashboard(query="?days=9999").json()["daily"]), 90)
         self.assertEqual(len(self.get_dashboard(query="?days=abc").json()["daily"]), 30)
+
+    def test_active_users_month_uses_full_30_day_window_when_days_is_short(self):
+        now = timezone.now()
+        UsageEvent.objects.create(kind="send", user=self.viewer, workspace=self.workspace, method="GET", status_class=2, created_at=now - timedelta(days=20))
+        UsageEvent.objects.create(kind="send", user=self.editor, workspace=self.workspace, method="GET", status_class=2, created_at=now - timedelta(days=3))
+        UsageEvent.objects.create(kind="send", user=self.owner, workspace=self.workspace, method="GET", status_class=2, created_at=now - timedelta(minutes=5))
+        rollup.run(now=now)
+        week = self.get_dashboard(query="?days=7").json()
+        self.assertEqual(len(week["daily"]), 7)
+        self.assertEqual(week["requests"], 2)
+        self.assertEqual(week["active_users"], {"today": 1, "week": 2, "month": 3})
+        today = self.get_dashboard(query="?days=1").json()
+        self.assertEqual(len(today["daily"]), 1)
+        self.assertEqual(today["requests"], 1)
+        self.assertEqual(today["active_users"], {"today": 1, "week": 2, "month": 3})

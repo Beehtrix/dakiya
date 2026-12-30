@@ -14,7 +14,7 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.authentication import ADMIN_GROUP
+from accounts.authentication import ADMIN_GROUP, BETA_GROUP
 from workspaces import permissions
 from workspaces.models import Collection, HttpMethod
 
@@ -29,7 +29,8 @@ class IsAnalyticsAdmin(BasePermission):
     message = "Only Dakiya admins can see analytics."
 
     def has_permission(self, request, view):
-        return ADMIN_GROUP in getattr(request.user, "directory_groups", [])
+        groups = getattr(request.user, "directory_groups", [])
+        return ADMIN_GROUP in groups and BETA_GROUP not in groups
 
 
 class SendSerializer(serializers.Serializer):
@@ -50,12 +51,12 @@ class RecordSendView(APIView):
         workspace_id = d.get("workspace")
         collection_id = d.get("collection")
         # Only requests the user could really have sent are counted.
-        if collection_id:
+        if collection_id is not None:
             collection = Collection.objects.filter(pk=collection_id).first()
             if collection is None or not permissions.can_view_collection(request.user, collection):
                 return Response(status=404)
             workspace_id = collection.workspace_id
-        elif workspace_id:
+        elif workspace_id is not None:
             if not permissions.can_view_workspace(request.user, workspace_id):
                 return Response(status=404)
         else:
@@ -109,6 +110,22 @@ class AnalyticsView(APIView):
                 for window in users_in:
                     if age < window:
                         users_in[window].add(row["user_id"])
+
+        # When the chart range is shorter than 30 days, active_users.month still reflects the full 30-day window.
+        if days < 30:
+            month_first_day = today - timedelta(days=29)
+            month_since = datetime.combine(month_first_day, datetime.min.time(), tzinfo=zone).astimezone(dt_timezone.utc)
+            active_rows = (
+                HourlyUsage.objects.filter(hour__gte=month_since, user_id__isnull=False)
+                .values("hour", "user_id")
+                .distinct()
+            )
+            for row in active_rows:
+                age = (today - day_of(row["hour"])).days
+                if 0 <= age < 30:
+                    for window in users_in:
+                        if age < window:
+                            users_in[window].add(row["user_id"])
 
         total_requests = sum(b["requests"] for b in daily.values())
         total_errors = sum(b["errors"] for b in daily.values())

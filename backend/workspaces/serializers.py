@@ -16,6 +16,7 @@ from .models import (
 
 User = get_user_model()
 SECRET_MASK = "********"
+NON_SECRET_AUTH_KEYS = frozenset({"username", "in", "add_to", "prefix", "type"})
 KV_FIELDS = ("key", "value", "enabled")
 FILE_ROW_FIELDS = ("type", "src")
 MAX_FILE_PATH = 1024
@@ -42,14 +43,28 @@ class WorkspaceSerializer(serializers.ModelSerializer):
         return permissions.workspace_role(self.context["request"].user, obj.id) is None
 
 
+class ScopedUsernameField(serializers.SlugRelatedField):
+    """Scopes user lookups to active beta testers when the caller is a beta tester."""
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False) and getattr(user, "is_beta", False):
+            return queryset.filter(is_active=True, is_beta=True)
+        return queryset
+
+
 class WorkspaceMemberSerializer(serializers.ModelSerializer):
-    username = serializers.SlugRelatedField(slug_field="username", source="user", queryset=User.objects.all())
+    username = ScopedUsernameField(slug_field="username", source="user", queryset=User.objects.all())
 
     class Meta:
         model = WorkspaceMember
         fields = ["id", "workspace", "username", "role"]
 
     def validate(self, attrs):
+        if self.instance and "workspace" in attrs and attrs["workspace"].id != self.instance.workspace_id:
+            raise serializers.ValidationError({"workspace": "A membership cannot move to another workspace."})
         workspace = attrs.get("workspace", getattr(self.instance, "workspace", None))
         user = attrs.get("user", getattr(self.instance, "user", None))
         clash = WorkspaceMember.objects.filter(workspace=workspace, user=user)
@@ -77,13 +92,15 @@ class CollectionSerializer(serializers.ModelSerializer):
 
 
 class CollectionMemberSerializer(serializers.ModelSerializer):
-    username = serializers.SlugRelatedField(slug_field="username", source="user", queryset=User.objects.all())
+    username = ScopedUsernameField(slug_field="username", source="user", queryset=User.objects.all())
 
     class Meta:
         model = CollectionMember
         fields = ["id", "collection", "username", "role"]
 
     def validate(self, attrs):
+        if self.instance and "collection" in attrs and attrs["collection"].id != self.instance.collection_id:
+            raise serializers.ValidationError({"collection": "A share cannot move to another collection."})
         collection = attrs.get("collection", getattr(self.instance, "collection", None))
         user = attrs.get("user", getattr(self.instance, "user", None))
         clash = CollectionMember.objects.filter(collection=collection, user=user)
@@ -187,6 +204,26 @@ class ApiRequestSerializer(serializers.ModelSerializer):
                 f"A raw body can be at most {MAX_RAW_BODY_BYTES // (1024 * 1024)} MB. Send larger files as a Binary body."
             )
         return value
+
+    def validate_auth_config(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("auth_config must be an object.")
+        return value
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        can_edit = bool(request) and permissions.can_edit_collection(request.user, instance.collection)
+        if not can_edit:
+            cfg = data.get("auth_config")
+            if not isinstance(cfg, dict):
+                data["auth_config"] = {}
+            else:
+                data["auth_config"] = {
+                    k: (SECRET_MASK if v and k.lower() not in NON_SECRET_AUTH_KEYS else v)
+                    for k, v in cfg.items()
+                }
+        return data
 
     def validate(self, attrs):
         collection = attrs.get("collection", getattr(self.instance, "collection", None))

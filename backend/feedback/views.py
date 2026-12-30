@@ -11,7 +11,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.authentication import ADMIN_GROUP
+from accounts.authentication import ADMIN_GROUP, BETA_GROUP
 
 from .images import MAX_IMAGES, ImageInput
 from .models import Feedback, FeedbackImage, FeedbackMessage, Kind, Status
@@ -20,7 +20,8 @@ BODY_MAX = 5000
 
 
 def is_admin(user) -> bool:
-    return ADMIN_GROUP in getattr(user, "directory_groups", [])
+    groups = getattr(user, "directory_groups", [])
+    return ADMIN_GROUP in groups and BETA_GROUP not in groups
 
 
 def display_name(user) -> str:

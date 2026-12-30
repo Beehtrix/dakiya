@@ -32,6 +32,6 @@ class EncryptedJSONField(models.JSONField):
         return value
 
     def get_prep_value(self, value):
-        if value is None or is_encrypted(value):
+        if value is None:
             return super().get_prep_value(value)
         return super().get_prep_value(encrypt(json.dumps(value, cls=self.encoder)))

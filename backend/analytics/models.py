@@ -29,7 +29,10 @@ class UsageEvent(models.Model):
 
 class HourlyUsage(models.Model):
     """One row per hour, user, workspace, collection and method. `hour` is the start of the hour (UTC).
-    A user who only had a workspace open has a row with requests = 0 and no collection or method."""
+    A user who only had a workspace open has a row with requests = 0 and no collection or method.
+
+    Uniqueness is enforced by the rollup job locking RollupState (pk=1) with select_for_update()
+    rather than a DB UNIQUE index, because MariaDB treats NULL foreign keys as distinct values."""
 
     hour = models.DateTimeField(db_index=True)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
@@ -43,7 +46,7 @@ class HourlyUsage(models.Model):
 class RollupState(models.Model):
     """The single row (pk=1) describing the last run of the job, plus the totals it counted."""
 
-    # Hours before this are final; the hour holding the last run is recomputed on the next run.
+    # Last run's hour (UTC); the next run recomputes from 1 hour before this to catch late-committed events.
     done_until = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(null=True, blank=True)
     total_users = models.PositiveIntegerField(default=0)

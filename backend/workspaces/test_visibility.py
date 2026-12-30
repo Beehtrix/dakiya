@@ -71,13 +71,20 @@ class VisibilityTests(ApiTestBase):
         self.assertEqual(Workspace.objects.filter(visibility="public").count(), 2)
 
     def test_bulk_is_all_or_nothing_and_needs_admin_everywhere(self):
-        other = Workspace.objects.create(name="Other")  # owner is not a member
+        other = Workspace.objects.create(name="SecretOther")  # owner is not a member
         response = self.post(
             "/api/workspaces/visibility/", self.owner, {"ids": [self.workspace.id, other.id], "visibility": "public"}
         )
         self.assertEqual(response.status_code, 403)
+        self.assertNotIn("SecretOther", response.content.decode())
         self.assertEqual(Workspace.objects.filter(visibility="public").count(), 0)
 
     def test_bulk_rejects_bad_input(self):
-        for body in ({"ids": [], "visibility": "public"}, {"ids": [self.workspace.id], "visibility": "x"}, {"ids": ["a"], "visibility": "public"}):
+        for body in (
+            {"ids": [], "visibility": "public"},
+            {"ids": [self.workspace.id], "visibility": "x"},
+            {"ids": ["a"], "visibility": "public"},
+            {"ids": [True], "visibility": "public"},
+            {"ids": [False], "visibility": "public"},
+        ):
             self.assertEqual(self.post("/api/workspaces/visibility/", self.owner, body).status_code, 400)

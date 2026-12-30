@@ -61,6 +61,15 @@ class EncryptionAtRestTests(TestCase):
         v = Variable.objects.create(collection=self.collection, key="k", value=PREFIX + "not really")
         self.assertEqual(Variable.objects.get(id=v.id).value, PREFIX + "not really")
 
+    def test_auth_config_string_that_looks_like_ciphertext_round_trips(self):
+        r = ApiRequest.objects.create(
+            collection=self.collection, name="R", method="GET", url="https://x", auth_config=PREFIX + "not really"
+        )
+        stored = raw("workspaces_apirequest", "auth_config", r.id)
+        self.assertIn(PREFIX, stored)
+        self.assertNotIn("not really", stored)
+        self.assertEqual(ApiRequest.objects.get(id=r.id).auth_config, PREFIX + "not really")
+
     def test_api_returns_plain_value_to_readers(self):
         v = Variable.objects.create(collection=self.collection, key="k", value="visible")
         self.assertEqual(Variable.objects.filter(collection=self.collection).first().value, "visible")

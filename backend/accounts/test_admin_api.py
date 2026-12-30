@@ -1,10 +1,15 @@
+from unittest import mock
+
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import override_settings
+from django.utils import timezone
+from ldap3.core.exceptions import LDAPException
 from rest_framework.test import APITestCase
 
-from workspaces.models import Collection, CollectionMember, Workspace, WorkspaceMember
+from workspaces.models import Collection, CollectionMember, Role, Workspace, WorkspaceMember, WorkspacePresence
 
-from .directory import ROLES, DirectoryUser, UserExists, UserNotFound
+from .directory import ROLES, DirectoryUnavailable, DirectoryUser, LdapDirectory, UserExists, UserNotFound
 from .models import AuditEntry
 
 User = get_user_model()
@@ -72,9 +77,13 @@ ADMIN = headers("asha", "dakiya-admins")
 EDITOR = headers("ravi", "dakiya-editors")
 
 
-@override_settings(DAKIYA_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory")
+@override_settings(
+    DAKIYA_DIRECTORY_CLASS="accounts.test_admin_api.FakeDirectory",
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+)
 class AdminApiTests(APITestCase):
     def setUp(self):
+        cache.clear()
         FakeDirectory.users = {}
         seed("asha", "admin")
         seed("ravi", "editor")
@@ -179,6 +188,38 @@ class AdminApiTests(APITestCase):
         self.assertNotIn("ravi", FakeDirectory.users)
         self.assertFalse(User.objects.get(username="ravi").is_active)
 
+    def test_delete_clears_memberships_and_presence_before_recreate(self):
+        ravi = User.objects.create(username="ravi")
+        ws = Workspace.objects.create(name="W")
+        col = Collection.objects.create(workspace=ws, name="C")
+        WorkspaceMember.objects.create(workspace=ws, user=ravi, role=Role.EDITOR)
+        CollectionMember.objects.create(collection=col, user=ravi, role=Role.VIEWER)
+        WorkspacePresence.objects.create(workspace=ws, user=ravi, seen_at=timezone.now())
+
+        self.assertEqual(self.call("delete", "/api/admin/users/ravi/", ADMIN).status_code, 204)
+        self.assertFalse(WorkspaceMember.objects.filter(user=ravi).exists())
+        self.assertFalse(CollectionMember.objects.filter(user=ravi).exists())
+        self.assertFalse(WorkspacePresence.objects.filter(user=ravi).exists())
+
+        created = self.call(
+            "post", "/api/admin/users/", ADMIN,
+            {"username": "ravi", "display_name": "New Ravi", "email": "ravi2@example.com", "role": "viewer"},
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertFalse(WorkspaceMember.objects.filter(user=ravi).exists())
+        self.assertFalse(CollectionMember.objects.filter(user=ravi).exists())
+        self.assertFalse(WorkspacePresence.objects.filter(user=ravi).exists())
+
+    def test_delete_blocks_sole_workspace_admin(self):
+        ravi = User.objects.create(username="ravi")
+        ws = Workspace.objects.create(name="SoloWS")
+        WorkspaceMember.objects.create(workspace=ws, user=ravi, role=Role.ADMIN)
+
+        res = self.call("delete", "/api/admin/users/ravi/", ADMIN)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("ravi", FakeDirectory.users)
+        self.assertTrue(WorkspaceMember.objects.filter(workspace=ws, user=ravi, role=Role.ADMIN).exists())
+
     def test_reset_password(self):
         res = self.call("post", "/api/admin/users/ravi/reset-password/", ADMIN)
         self.assertEqual(FakeDirectory.users["ravi"].password, res.json()["temporary_password"])
@@ -209,6 +250,10 @@ class AdminApiTests(APITestCase):
         self.assertEqual(wrong.status_code, 400)
         short = self.call("post", url, EDITOR, {"current_password": "old-password-123", "new_password": "short"})
         self.assertEqual(short.status_code, 400)
+        numeric = self.call("post", url, EDITOR, {"current_password": "old-password-123", "new_password": "123456789012"})
+        self.assertEqual(numeric.status_code, 400)
+        similar = self.call("post", url, EDITOR, {"current_password": "old-password-123", "new_password": "ravi@example.co"})
+        self.assertEqual(similar.status_code, 400)
         ok = self.call("post", url, EDITOR, {"current_password": "old-password-123", "new_password": "new-password-123"})
         self.assertEqual(ok.status_code, 204)
         self.assertEqual(FakeDirectory.users["ravi"].password, "new-password-123")
@@ -219,6 +264,20 @@ class AdminApiTests(APITestCase):
             self.call("post", url, EDITOR, {"current_password": "nope", "new_password": "new-password-123"})
         res = self.call("post", url, EDITOR, {"current_password": "old-password-123", "new_password": "new-password-123"})
         self.assertEqual(res.status_code, 429)
+        self.assertLessEqual(AuditEntry.objects.filter(target="ravi", action="password.wrong").count(), 1)
+
+    @override_settings(LDAP_URL="ldap://example.invalid", LDAP_BIND_DN="cn=admin", LDAP_BIND_PASSWORD="pw")
+    def test_ldap_check_password_rejects_empty_and_unbinds_on_error(self):
+        directory = LdapDirectory()
+        with mock.patch("accounts.directory.Connection") as conn_cls:
+            self.assertFalse(directory.check_password("ravi", ""))
+            conn_cls.assert_not_called()
+
+            conn = conn_cls.return_value
+            conn.bind.side_effect = LDAPException("boom")
+            with self.assertRaises(DirectoryUnavailable):
+                directory.check_password("ravi", "secret-password")
+            conn.unbind.assert_called_once()
 
 
 class RolesConstantTests(APITestCase):

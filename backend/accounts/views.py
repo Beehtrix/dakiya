@@ -7,7 +7,7 @@ from rest_framework.response import Response
 
 from .directory import DirectoryError, get_directory
 
-from .authentication import ADMIN_GROUP
+from .authentication import ADMIN_GROUP, BETA_GROUP
 
 
 @api_view(["GET"])
@@ -21,7 +21,7 @@ def me(request):
             "email": user.email,
             "display_name": request.headers.get("Remote-Name", "").strip() or user.username,
             "groups": groups,
-            "is_admin": ADMIN_GROUP in groups,
+            "is_admin": ADMIN_GROUP in groups and BETA_GROUP not in groups,
             "is_beta": user.is_beta,
             "must_change_password": user.must_change_password,
         }

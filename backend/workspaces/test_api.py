@@ -104,6 +104,21 @@ class WorkspaceTests(ApiTestBase):
         dup = self.post(url, self.owner, {"workspace": self.workspace.id, "username": "outsider", "role": "editor"})
         self.assertEqual(dup.status_code, 400)
 
+    def test_workspace_membership_cannot_move_across_workspaces(self):
+        other_ws = Workspace.objects.create(name="Other", created_by=self.owner)
+        WorkspaceMember.objects.create(workspace=other_ws, user=self.owner, role=Role.ADMIN)
+        membership = WorkspaceMember.objects.get(workspace=self.workspace, user=self.viewer)
+        res = self.patch(f"/api/workspace-members/{membership.id}/", self.owner, {"workspace": other_ws.id})
+        self.assertEqual(res.status_code, 400)
+        membership.refresh_from_db()
+        self.assertEqual(membership.workspace_id, self.workspace.id)
+
+        # Viewer also cannot move their own membership or change their role.
+        res_viewer = self.patch(f"/api/workspace-members/{membership.id}/", self.viewer, {"workspace": other_ws.id})
+        self.assertIn(res_viewer.status_code, (400, 403))
+        membership.refresh_from_db()
+        self.assertEqual(membership.workspace_id, self.workspace.id)
+
 
 class CollectionTests(ApiTestBase):
     def test_editor_creates_collection_viewer_cannot(self):
@@ -146,6 +161,23 @@ class CollectionTests(ApiTestBase):
             {"collection": self.collection.id, "username": "outsider", "role": "viewer"},
         )
         self.assertEqual(response.status_code, 201)
+
+    def test_collection_membership_cannot_move_across_collections(self):
+        share = CollectionMember.objects.get(collection=self.collection, user=self.guest)
+        res = self.patch(
+            f"/api/collection-members/{share.id}/", self.owner, {"collection": self.other_collection.id}
+        )
+        self.assertEqual(res.status_code, 400)
+        share.refresh_from_db()
+        self.assertEqual(share.collection_id, self.collection.id)
+
+        # Guest viewer cannot move the share either.
+        res_guest = self.patch(
+            f"/api/collection-members/{share.id}/", self.guest, {"collection": self.other_collection.id}
+        )
+        self.assertIn(res_guest.status_code, (400, 403))
+        share.refresh_from_db()
+        self.assertEqual(share.collection_id, self.collection.id)
 
 
 class RequestAndFolderTests(ApiTestBase):
@@ -258,6 +290,37 @@ class RequestAndFolderTests(ApiTestBase):
 
     def test_outsider_cannot_list_requests_of_collection(self):
         self.assertEqual(self.get("/api/folders/", self.outsider).json(), [])
+
+    def test_auth_config_must_be_an_object(self):
+        for bad in ("fl1:forged", ["token"], 123, True):
+            res = self.post(
+                "/api/requests/",
+                self.editor,
+                {"collection": self.collection.id, "name": "BadAuth", "url": "https://a", "auth_config": bad},
+            )
+            self.assertEqual(res.status_code, 400, bad)
+
+    def test_auth_config_masked_for_viewers_and_guests_only(self):
+        bearer = ApiRequest.objects.create(
+            collection=self.collection, name="Bearer", url="https://a",
+            auth_type="bearer", auth_config={"token": "tok-secret"},
+        )
+        basic = ApiRequest.objects.create(
+            collection=self.collection, name="Basic", url="https://a",
+            auth_type="basic", auth_config={"username": "alice", "password": "pw-secret"},
+        )
+        for user in (self.viewer, self.guest):
+            b_data = self.get(f"/api/requests/{bearer.id}/", user).json()
+            self.assertEqual(b_data["auth_config"], {"token": "********"})
+            u_data = self.get(f"/api/requests/{basic.id}/", user).json()
+            self.assertEqual(u_data["auth_config"], {"username": "alice", "password": "********"})
+
+        # Editors still receive real credentials.
+        self.assertEqual(self.get(f"/api/requests/{bearer.id}/", self.editor).json()["auth_config"], {"token": "tok-secret"})
+        self.assertEqual(
+            self.get(f"/api/requests/{basic.id}/", self.editor).json()["auth_config"],
+            {"username": "alice", "password": "pw-secret"},
+        )
 
 
 class FolderNestingTests(ApiTestBase):

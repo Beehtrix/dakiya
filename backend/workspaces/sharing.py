@@ -20,7 +20,7 @@ from accounts.admin_api import audit, call_directory
 from accounts.directory import get_directory
 
 from . import permissions
-from .models import CollectionMember, Role, WorkspaceMember
+from .models import CollectionMember, Role, Workspace, WorkspaceMember
 from .permissions import ROLE_RANK
 
 User = get_user_model()
@@ -78,6 +78,9 @@ def apply_share(request, *, member_model, parent_field, parent, actor_role, labe
     users = _resolve_users(data.validated_data["usernames"], request.user)
 
     with transaction.atomic():
+        if member_model is WorkspaceMember:
+            # Lock the parent workspace so concurrent removals cannot both pass the last-admin check.
+            Workspace.objects.select_for_update().get(pk=parent.pk)
         existing = {
             m.user_id: m
             for m in member_model.objects.select_for_update().filter(**{parent_field: parent}, user__in=users)

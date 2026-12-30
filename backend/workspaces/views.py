@@ -94,15 +94,16 @@ class WorkspaceViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Beta testers cannot make workspaces public.")
         if value not in Visibility.values:
             raise ValidationError({"visibility": "Must be 'public' or 'private'."})
-        if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(i, int) for i in ids):
+        if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(
+            isinstance(i, int) and not isinstance(i, bool) for i in ids
+        ):
             raise ValidationError({"ids": "Give 1 to 500 workspace ids."})
         with transaction.atomic():
-            workspaces = list(Workspace.objects.select_for_update().filter(pk__in=ids))
+            workspaces = list(Workspace.objects.select_for_update().filter(pk__in=ids).order_by("id"))
             if len(workspaces) != len(set(ids)):
                 raise NotFound("Some workspaces do not exist.")
-            blocked = [w.name for w in workspaces if not permissions.can_manage_workspace(request.user, w.id)]
-            if blocked:
-                raise PermissionDenied(f"Admin role required on: {', '.join(blocked[:5])}{' ...' if len(blocked) > 5 else ''}")
+            if not all(permissions.can_manage_workspace(request.user, w.id) for w in workspaces):
+                raise PermissionDenied("Admin role required on all selected workspaces.")
             changed = [w for w in workspaces if w.visibility != value]
             Workspace.objects.filter(pk__in=[w.id for w in changed]).update(visibility=value)
             audit(request, "workspace.visibility", f"{len(changed)} workspaces", {"visibility": value, "ids": [w.id for w in changed][:50]})
@@ -154,6 +155,8 @@ class WorkspaceMemberViewSet(viewsets.ModelViewSet):
     @transaction.atomic
     def perform_update(self, serializer):
         member = serializer.instance
+        Workspace.objects.select_for_update().get(pk=member.workspace_id)
+        member.refresh_from_db(fields=["role"])
         self._require_admin(member.workspace_id)
         permissions.require_can_grant_to(self.request.user, serializer.validated_data.get("user", member.user))
         new_role = serializer.validated_data.get("role", member.role)
@@ -163,6 +166,8 @@ class WorkspaceMemberViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def perform_destroy(self, instance):
+        Workspace.objects.select_for_update().get(pk=instance.workspace_id)
+        instance.refresh_from_db(fields=["role"])
         self._require_admin(instance.workspace_id)
         if instance.role == Role.ADMIN:
             self._ensure_another_admin(instance)

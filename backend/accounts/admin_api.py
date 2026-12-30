@@ -9,11 +9,13 @@ import csv
 import io
 import logging
 import re
-from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Count
-from django.utils import timezone
 from ldap3.core.exceptions import LDAPException
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, NotFound, ValidationError
@@ -21,7 +23,7 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from workspaces.models import CollectionMember, Role, WorkspaceMember
+from workspaces.models import CollectionMember, Role, Workspace, WorkspaceMember, WorkspacePresence
 
 from .authentication import ADMIN_GROUP, BETA_GROUP
 from .directory import ROLES, DirectoryUnavailable, UserExists, UserNotFound, generate_password, get_directory
@@ -34,7 +36,23 @@ USERNAME_PATTERN = r"^[a-z][a-z0-9._-]{1,31}$"
 PASSWORD_MIN = 12
 PASSWORD_MAX = 128
 WRONG_PASSWORD_LIMIT = 5
-WRONG_PASSWORD_WINDOW = timedelta(minutes=15)
+WRONG_PASSWORD_WINDOW_SECONDS = 15 * 60
+
+
+def _wrong_password_key(username: str) -> str:
+    return f"pwd-wrong:{username}"
+
+
+def _record_wrong_password(username: str) -> int:
+    key = _wrong_password_key(username)
+    if cache.add(key, 1, timeout=WRONG_PASSWORD_WINDOW_SECONDS):
+        return 1
+    try:
+        return cache.incr(key)
+    except ValueError:
+        if cache.add(key, 1, timeout=WRONG_PASSWORD_WINDOW_SECONDS):
+            return 1
+        return cache.incr(key)
 
 
 class DirectoryDown(APIException):
@@ -151,6 +169,10 @@ class ChangePasswordSerializer(serializers.Serializer):
     def validate(self, attrs):
         if attrs["current_password"] == attrs["new_password"]:
             raise serializers.ValidationError({"new_password": ["Choose a password different from the current one."]})
+        try:
+            validate_password(attrs["new_password"], user=self.context.get("user"))
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"new_password": list(exc.messages)}) from exc
         return attrs
 
 
@@ -395,10 +417,42 @@ class UserDetailView(APIView):
         directory = get_directory()
         current = call_directory(directory.get_user, username)
         guard_admin_change(request, current, deleting=True)
+        local = User.objects.filter(username=username).first()
+        if local is not None:
+            admin_ws_ids = list(
+                WorkspaceMember.objects.filter(user=local, role=Role.ADMIN).values_list("workspace_id", flat=True)
+            )
+            if admin_ws_ids:
+                sole_admin_ws = [
+                    ws.name
+                    for ws in Workspace.objects.filter(pk__in=admin_ws_ids).order_by("name")
+                    if not WorkspaceMember.objects.filter(workspace=ws, role=Role.ADMIN).exclude(user=local).exists()
+                ]
+                if sole_admin_ws:
+                    raise ValidationError(
+                        {
+                            "detail": (
+                                "This user is the only admin of: "
+                                f"{', '.join(sole_admin_ws[:5])}{' ...' if len(sole_admin_ws) > 5 else ''}. "
+                                "Make someone else admin first."
+                            )
+                        }
+                    )
         call_directory(directory.delete_user, username)
-        # The local record stays (it owns history such as created requests), but cannot sign in.
-        User.objects.filter(username=username).update(is_active=False, is_staff=False)
-        audit(request, "user.delete", username, {"role": current.role, "email": current.email})
+        with transaction.atomic():
+            # The local record stays (it owns history such as created requests), but cannot sign in
+            # and loses all memberships and presence so reusing the username cannot inherit old access.
+            if local is not None:
+                ws_ids = list(
+                    WorkspaceMember.objects.filter(user=local).values_list("workspace_id", flat=True)
+                )
+                if ws_ids:
+                    list(Workspace.objects.select_for_update().filter(pk__in=ws_ids).order_by("id"))
+                WorkspaceMember.objects.filter(user=local).delete()
+                CollectionMember.objects.filter(user=local).delete()
+                WorkspacePresence.objects.filter(user=local).delete()
+                User.objects.filter(pk=local.pk).update(is_active=False, is_staff=False, is_beta=False)
+            audit(request, "user.delete", username, {"role": current.role, "email": current.email})
         return Response(status=204)
 
 
@@ -426,16 +480,23 @@ class RevokeAccessView(APIView):
         model = {"workspace": WorkspaceMember, "collection": CollectionMember}.get(kind)
         if model is None:
             raise NotFound("Unknown access type.")
-        member = model.objects.filter(pk=pk, user__username=username).first()
-        if member is None:
-            raise NotFound("No such access for this user.")
-        if kind == "workspace" and member.role == Role.ADMIN:
-            admins = WorkspaceMember.objects.filter(workspace_id=member.workspace_id, role=Role.ADMIN).count()
-            if admins <= 1:
-                raise ValidationError({"detail": "This is the workspace's only admin. Make someone else admin first."})
-        name = member.workspace.name if kind == "workspace" else member.collection.name
-        member.delete()
-        audit(request, f"access.revoke_{kind}", username, {"name": name, "role": member.role})
+        with transaction.atomic():
+            member = model.objects.filter(pk=pk, user__username=username).first()
+            if member is None:
+                raise NotFound("No such access for this user.")
+            if kind == "workspace":
+                Workspace.objects.select_for_update().get(pk=member.workspace_id)
+                member = WorkspaceMember.objects.filter(pk=pk, user__username=username).first()
+                if member is None:
+                    raise NotFound("No such access for this user.")
+                if member.role == Role.ADMIN:
+                    admins = WorkspaceMember.objects.filter(workspace_id=member.workspace_id, role=Role.ADMIN).count()
+                    if admins <= 1:
+                        raise ValidationError({"detail": "This is the workspace's only admin. Make someone else admin first."})
+            name = member.workspace.name if kind == "workspace" else member.collection.name
+            role = member.role
+            member.delete()
+            audit(request, f"access.revoke_{kind}", username, {"name": name, "role": role})
         return Response(status=204)
 
 
@@ -463,17 +524,21 @@ class ChangeOwnPasswordView(APIView):
     """Any signed-in user can change their own password, given the current one."""
 
     def post(self, request):
-        data = ChangePasswordSerializer(data=request.data)
-        data.is_valid(raise_exception=True)
         username = request.user.username
-        since = timezone.now() - WRONG_PASSWORD_WINDOW
-        wrong = AuditEntry.objects.filter(target=username, action="password.wrong", created_at__gte=since).count()
-        if wrong >= WRONG_PASSWORD_LIMIT:
+        key = _wrong_password_key(username)
+        if (cache.get(key) or 0) >= WRONG_PASSWORD_LIMIT:
             raise TooManyAttempts()
+        data = ChangePasswordSerializer(data=request.data, context={"user": request.user})
+        data.is_valid(raise_exception=True)
         directory = get_directory()
         if not call_directory(directory.check_password, username, data.validated_data["current_password"]):
-            audit(request, "password.wrong", username)
+            attempts = _record_wrong_password(username)
+            if attempts == WRONG_PASSWORD_LIMIT:
+                audit(request, "password.wrong", username, {"locked": True, "attempts": attempts})
+            else:
+                log.warning("Wrong current password for %s (%s/%s)", username, attempts, WRONG_PASSWORD_LIMIT)
             raise ValidationError({"current_password": ["This is not your current password."]})
+        cache.delete(key)
         call_directory(directory.set_password, username, data.validated_data["new_password"])
         User.objects.filter(username=username).update(must_change_password=False)
         audit(request, "password.change", username)

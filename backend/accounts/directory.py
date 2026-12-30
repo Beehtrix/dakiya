@@ -171,15 +171,22 @@ class LdapDirectory:
 
     def check_password(self, username: str, password: str) -> bool:
         """True when the password is the user's current one (a bind as that user succeeds)."""
+        if not password:
+            return False
+        conn = None
         try:
             conn = Connection(
                 self._server(), user=self._user_dn(username), password=password, receive_timeout=TIMEOUT_SECONDS
             )
-            ok = conn.bind()
-            conn.unbind()
-            return bool(ok)
+            return bool(conn.bind())
         except LDAPException as exc:
             raise DirectoryUnavailable("The user directory is not reachable. Try again shortly.") from exc
+        finally:
+            if conn is not None:
+                try:
+                    conn.unbind()
+                except LDAPException:
+                    pass
 
     # ---------- writes ----------
 

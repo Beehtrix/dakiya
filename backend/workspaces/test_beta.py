@@ -133,6 +133,11 @@ class BetaTesterTests(ApiTestBase):
         self.assertEqual(res.status_code, 403)
         self.assertEqual(Workspace.objects.get(pk=ws).visibility, Visibility.PRIVATE)
 
+    def test_bulk_visibility_does_not_leak_company_workspace_name(self):
+        res = self.call("post", "/api/workspaces/visibility/", {"ids": [self.workspace.id], "visibility": "private"})
+        self.assertEqual(res.status_code, 403)
+        self.assertNotIn("Payments", res.content.decode())
+
     # ---- sharing
 
     def test_cannot_share_with_company_people(self):
@@ -150,10 +155,22 @@ class BetaTesterTests(ApiTestBase):
     def test_cannot_add_company_people_through_member_endpoints(self):
         ws = self.call("post", "/api/workspaces/", {"name": "Mine"}).json()["id"]
         res = self.call("post", "/api/workspace-members/", {"workspace": ws, "username": "outsider", "role": "viewer"})
-        self.assertEqual(res.status_code, 403)
+        res_missing = self.call("post", "/api/workspace-members/", {"workspace": ws, "username": "nobody-here", "role": "viewer"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res_missing.status_code, 400)
+        self.assertEqual(res.json()["username"][0].split("=")[0], res_missing.json()["username"][0].split("=")[0])
         col = self.call("post", "/api/collections/", {"workspace": ws, "name": "C"}).json()["id"]
         res = self.call("post", "/api/collection-members/", {"collection": col, "username": "outsider", "role": "viewer"})
-        self.assertEqual(res.status_code, 403)
+        res_missing = self.call("post", "/api/collection-members/", {"collection": col, "username": "nobody-here", "role": "viewer"})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res_missing.status_code, 400)
+        self.assertEqual(res.json()["username"][0].split("=")[0], res_missing.json()["username"][0].split("=")[0])
+
+        # Serializers also work when instantiated without request context.
+        from .serializers import CollectionMemberSerializer, WorkspaceMemberSerializer
+
+        self.assertTrue(WorkspaceMemberSerializer(data={"workspace": ws, "username": "tester2", "role": "viewer"}).is_valid())
+        self.assertTrue(CollectionMemberSerializer(data={"collection": col, "username": "tester2", "role": "viewer"}).is_valid())
 
     def test_can_share_with_another_beta_tester(self):
         ws = self.call("post", "/api/workspaces/", {"name": "Mine"}).json()["id"]
