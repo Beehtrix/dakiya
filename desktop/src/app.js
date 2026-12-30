@@ -761,8 +761,11 @@
     closePopover();
     renderTitlebar();
     setWindowTitle(null);
+    renderLoginServerBar();
+    run(loadServers);
     run(renderRememberedAccounts);
     $("app-view").classList.add("hidden");
+    $("servers-view").classList.add("hidden");
     $("login-view").classList.remove("hidden");
     $("login-pass").value = "";
   }
@@ -776,6 +779,7 @@
 
   function showApp() {
     $("login-view").classList.add("hidden");
+    $("servers-view").classList.add("hidden");
     $("app-view").classList.remove("hidden");
     renderTitlebar();
   }
@@ -3602,10 +3606,12 @@
   const ALL_WS_TAB = "all-ws";
   const ENV_TAB = "env";
   const FEEDBACK_TAB = "feedback";
+  const SERVERS_TAB = "servers";
   const PAGE_TABS = {
     [ENV_TAB]: { page: "env", name: "Environments", icon: "◈", open: () => openEnvironmentsPage() },
     [SETTINGS_TAB]: { page: "wsettings", name: "Workspace settings", icon: "⚙", open: () => openWorkspaceSettings() },
     [ALL_WS_TAB]: { page: "allws", name: "All workspaces", icon: "▦", open: () => openAllWorkspaces() },
+    [SERVERS_TAB]: { page: "servers", name: "Servers", icon: "⇄", open: () => openServersPage() },
   };
   // Feedback: the list is a fixed page tab, and every ticket gets a tab of its own ("fb-<n>").
   const ANALYTICS_TAB = "analytics";
@@ -5460,6 +5466,7 @@
     $("fb-page").classList.toggle("hidden", S.page !== "feedback");
     $("analytics-page").classList.toggle("hidden", S.page !== "analytics");
     $("fbticket-page").classList.toggle("hidden", S.page !== "fbticket");
+    $("servers-page").classList.toggle("hidden", S.page !== "servers");
     $("request-view").classList.toggle("hidden", S.page !== "request");
     renderEnvPage();
     renderAdminPage();
@@ -5468,6 +5475,7 @@
     renderFeedbackList();
     renderFeedbackTicket();
     renderAnalytics();
+    renderServersTab();
     renderSidebar();
     renderTabs();
     renderSelectors();
@@ -8772,6 +8780,7 @@
         { label: "Workspace settings", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: openWorkspaceSettings },
         { label: "All workspaces", disabled: !signedIn, action: openAllWorkspaces },
         { label: "Console", hint: fmtShortcut("Ctrl+Alt+C"), disabled: !signedIn, action: () => toggleConsole() },
+        { label: "Servers…", action: openServersPage },
         { label: "Certificate exceptions…", action: openTlsExceptions },
         { label: "MCP server…", action: openMcpDialog },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
@@ -9003,6 +9012,7 @@
       ),
       el("div", { class: "menu-sep" }),
       item("Switch account…", switchAccount),
+      item("Switch server…", openServersPage),
       me.is_local ? null : item("Change password…", openChangePassword),
       me.is_admin ? item("Users and roles", openAdminPage) : null,
       me.is_admin ? item("Analytics", openAnalytics) : null,
@@ -9130,6 +9140,846 @@
     showLogin();
   }
 
+  // ---------- Server management ----------
+
+  const SRV = {
+    data: null,
+    loading: false,
+    error: null,
+    editingId: null,
+    form: { name: "", api_url: "", auth_url: "", allow_invalid_certs: false },
+    formError: null,
+    testing: false,
+    testResult: null,
+    rowTests: {},
+    busy: false,
+    mode: "login",
+  };
+
+  const SERVER_PRESETS = [
+    {
+      label: "Local Django (http://127.0.0.1:8000)",
+      name: "Local Django",
+      api_url: "http://127.0.0.1:8000",
+      auth_url: "",
+      allow_invalid_certs: false,
+    },
+    {
+      label: "Local Caddy (https://api.dakiya.localhost)",
+      name: "Local Caddy",
+      api_url: "https://api.dakiya.localhost",
+      auth_url: "https://auth.dakiya.localhost",
+      allow_invalid_certs: true,
+    },
+  ];
+
+  function stripTrailingSlash(url) {
+    return String(url || "").trim().replace(/\/+$/, "");
+  }
+
+  function sameServerUrl(a, b) {
+    if (!a || !b) return false;
+    return stripTrailingSlash(a).toLowerCase() === stripTrailingSlash(b).toLowerCase();
+  }
+
+  function isLocalServerUrl(url) {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      return (
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host === "::1" ||
+        host === "[::1]" ||
+        host.endsWith(".localhost") ||
+        host.endsWith(".local")
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function serverLabelOf(active) {
+    if (!active) return "Built-in default";
+    const name = active.name && String(active.name).trim();
+    return name || stripTrailingSlash(active.api_url) || "Built-in default";
+  }
+
+  function serverTooltipOf(active) {
+    if (!active) return "";
+    const lines = [];
+    if (active.auth_url && !sameServerUrl(active.auth_url, active.api_url)) {
+      lines.push(`API: ${active.api_url}`);
+      lines.push(`Auth: ${active.auth_url}`);
+    } else if (active.api_url) {
+      lines.push(active.api_url);
+    }
+    if (active.env_override) lines.push("Set via environment variable at launch");
+    return lines.join("\n");
+  }
+
+  function renderLoginServerBar() {
+    const val = $("login-server-value");
+    const bar = $("login-server-bar");
+    if (!val || !bar) return;
+    if (SRV.data && SRV.data.active) {
+      const active = SRV.data.active;
+      val.textContent = serverLabelOf(active);
+      const tip = serverTooltipOf(active);
+      val.title = tip;
+      bar.title = tip;
+    } else if (SRV.error) {
+      val.textContent = "Unavailable";
+      val.title = SRV.error;
+      bar.title = SRV.error;
+    } else {
+      val.textContent = "…";
+      val.title = "";
+      bar.title = "";
+    }
+  }
+
+  function isStandaloneServersOpen() {
+    const node = $("servers-view");
+    return !!node && !node.classList.contains("hidden");
+  }
+
+  function renderCurrentServersView() {
+    if (isStandaloneServersOpen()) {
+      renderServersView($("servers-view"), { standalone: true });
+    } else if (S.page === "servers") {
+      renderServersTab();
+    }
+  }
+
+  async function loadServers({ render = true } = {}) {
+    SRV.loading = true;
+    SRV.error = null;
+    if (render && !SRV.data) renderCurrentServersView();
+    try {
+      SRV.data = await invoke("list_servers");
+    } catch (err) {
+      SRV.error = errText(err);
+    } finally {
+      SRV.loading = false;
+      renderLoginServerBar();
+      if (render) renderCurrentServersView();
+    }
+  }
+
+  function resetServerForm() {
+    SRV.editingId = null;
+    SRV.form = { name: "", api_url: "", auth_url: "", allow_invalid_certs: false };
+    SRV.formError = null;
+    SRV.testResult = null;
+  }
+
+  async function openServersPage() {
+    if (S.me) {
+      if (S.page === "request" && !(await leaveDraft())) return;
+      ensurePageTab(SERVERS_TAB);
+      S.page = "servers";
+      SRV.mode = "tab";
+      $("servers-view").classList.add("hidden");
+      renderAll();
+      await loadServers();
+    } else {
+      SRV.mode = "login";
+      closePopover();
+      $("login-view").classList.add("hidden");
+      $("app-view").classList.add("hidden");
+      $("servers-view").classList.remove("hidden");
+      renderServersView($("servers-view"), { standalone: true });
+      await loadServers();
+    }
+  }
+
+  function closeStandaloneServers() {
+    $("servers-view").classList.add("hidden");
+    $("login-view").classList.remove("hidden");
+    renderLoginServerBar();
+  }
+
+  function renderServersTab() {
+    const page = $("servers-page");
+    if (!page) return;
+    if (S.page !== "servers") {
+      page.replaceChildren();
+      return;
+    }
+    renderServersView(page, { standalone: false });
+  }
+
+  function handleServerSwitch(state) {
+    if (state) SRV.data = state;
+    SRV.rowTests = {};
+    SRV.formError = null;
+    SRV.testResult = null;
+    SRV.busy = false;
+    closeDraft();
+    $("servers-view").classList.add("hidden");
+    showLogin();
+    const label = state && state.active ? serverLabelOf(state.active) : serverLabelOf(SRV.data && SRV.data.active);
+    toast(`Switched server to ${label}`, "ok");
+  }
+
+  async function confirmServerSwitchIfSignedIn(label) {
+    if (!S.me) return true;
+    const ok = await confirmAction(
+      `Switch server to "${label}"? This will sign you out of the current session and return to the sign-in screen.`,
+      "Switch server",
+    );
+    if (!ok) return false;
+    if (!(await leaveDraft())) return false;
+    return true;
+  }
+
+  async function runServerProbe(apiUrl, authUrl, allowInvalidCerts) {
+    try {
+      return await invoke("test_server_connection", {
+        apiUrl: String(apiUrl || "").trim(),
+        authUrl: authUrl && String(authUrl).trim() ? String(authUrl).trim() : null,
+        allowInvalidCerts: !!allowInvalidCerts,
+      });
+    } catch (err) {
+      return { ok: false, api: null, auth: null, error: errText(err) };
+    }
+  }
+
+  async function testRowServer(key, apiUrl, authUrl, allowInvalidCerts) {
+    SRV.rowTests[key] = { loading: true, result: null };
+    renderCurrentServersView();
+    const result = await runServerProbe(apiUrl, authUrl, allowInvalidCerts);
+    SRV.rowTests[key] = { loading: false, result };
+    renderCurrentServersView();
+  }
+
+  async function selectServerProfile(id, label) {
+    if (SRV.busy) return;
+    if (!(await confirmServerSwitchIfSignedIn(label))) return;
+    SRV.busy = true;
+    renderCurrentServersView();
+    try {
+      const state = await invoke("select_server", { id: id === undefined ? null : id });
+      handleServerSwitch(state);
+    } catch (err) {
+      toast(errText(err), "error");
+    } finally {
+      SRV.busy = false;
+      renderCurrentServersView();
+    }
+  }
+
+  async function deleteServerProfile(srv) {
+    if (SRV.busy) return;
+    const isActive = SRV.data && SRV.data.active && SRV.data.active.id === srv.id && !SRV.data.env_override;
+    const msg = isActive
+      ? `Delete active server "${srv.name}"? Dakiya will switch back to the built-in default and return to sign-in.`
+      : `Delete saved server "${srv.name}"?`;
+    if (!(await confirmAction(msg, "Delete"))) return;
+    SRV.busy = true;
+    renderCurrentServersView();
+    try {
+      const state = await invoke("delete_server", { id: srv.id });
+      delete SRV.rowTests[srv.id];
+      if (SRV.editingId === srv.id) resetServerForm();
+      SRV.data = state;
+      renderLoginServerBar();
+      if (state && state.session_reset) {
+        handleServerSwitch(state);
+        return;
+      }
+      toast(`Deleted server "${srv.name}"`, "ok");
+    } catch (err) {
+      toast(errText(err), "error");
+    } finally {
+      SRV.busy = false;
+      renderCurrentServersView();
+    }
+  }
+
+  function startEditServer(srv) {
+    SRV.editingId = srv.id;
+    SRV.form = {
+      name: srv.name || "",
+      api_url: srv.api_url || "",
+      auth_url: srv.auth_url || "",
+      allow_invalid_certs: !!srv.allow_invalid_certs,
+    };
+    SRV.formError = null;
+    SRV.testResult = null;
+    renderCurrentServersView();
+    const scope = isStandaloneServersOpen() ? $("servers-view") : $("servers-page");
+    const nameInput = scope && scope.querySelector(".server-form-name");
+    if (nameInput) {
+      nameInput.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      nameInput.focus();
+      nameInput.select();
+    }
+  }
+
+  async function testFormServer() {
+    if (SRV.testing) return;
+    const apiUrl = SRV.form.api_url.trim();
+    if (!apiUrl) {
+      SRV.formError = "Enter an API URL before testing the connection.";
+      SRV.testResult = null;
+      renderCurrentServersView();
+      return;
+    }
+    SRV.formError = null;
+    SRV.testing = true;
+    SRV.testResult = null;
+    renderCurrentServersView();
+    try {
+      SRV.testResult = await runServerProbe(apiUrl, SRV.form.auth_url, SRV.form.allow_invalid_certs);
+    } finally {
+      SRV.testing = false;
+      renderCurrentServersView();
+    }
+  }
+
+  async function submitServerForm(activate) {
+    if (SRV.busy) return;
+    const name = SRV.form.name.trim();
+    const apiUrl = SRV.form.api_url.trim();
+    const authUrl = SRV.form.auth_url.trim() || null;
+    if (!name) {
+      SRV.formError = "Server name is required.";
+      renderCurrentServersView();
+      return;
+    }
+    if (!apiUrl) {
+      SRV.formError = "API URL is required.";
+      renderCurrentServersView();
+      return;
+    }
+    SRV.formError = null;
+    const active = SRV.data && SRV.data.active;
+    const editingActiveEndpointChanged =
+      !!SRV.editingId &&
+      !!active &&
+      active.id === SRV.editingId &&
+      (!sameServerUrl(active.api_url, apiUrl) ||
+        !sameServerUrl(active.auth_url, authUrl || apiUrl) ||
+        !!active.allow_invalid_certs !== !!SRV.form.allow_invalid_certs);
+    if ((activate || editingActiveEndpointChanged) && !(await confirmServerSwitchIfSignedIn(name))) return;
+    SRV.busy = true;
+    renderCurrentServersView();
+    const wasEditing = !!SRV.editingId;
+    try {
+      const state = await invoke("save_server", {
+        input: {
+          id: SRV.editingId || null,
+          name,
+          api_url: apiUrl,
+          auth_url: authUrl,
+          allow_invalid_certs: !!SRV.form.allow_invalid_certs,
+        },
+        activate: !!activate,
+      });
+      SRV.data = state;
+      delete SRV.rowTests.__active__;
+      resetServerForm();
+      renderLoginServerBar();
+      if (state && (state.session_reset || activate)) {
+        handleServerSwitch(state);
+        return;
+      }
+      toast(wasEditing ? `Updated server "${name}"` : `Saved server "${name}"`, "ok");
+    } catch (err) {
+      SRV.formError = errText(err);
+    } finally {
+      SRV.busy = false;
+      renderCurrentServersView();
+    }
+  }
+
+  function renderProbeLine(kind, probe) {
+    if (!probe) return null;
+    const ok = !!probe.reachable;
+    const statusText = ok
+      ? `Reachable${probe.status != null ? ` (${probe.status})` : ""}`
+      : `Unreachable${probe.status != null ? ` (${probe.status})` : ""}`;
+    return el(
+      "div",
+      { class: "server-probe-row" },
+      el(
+        "div",
+        { class: "server-probe-line" },
+        el("span", { class: "server-probe-kind" }, kind),
+        el("span", { class: `server-badge ${ok ? "ok" : "danger"}` }, statusText),
+        probe.latency_ms != null ? el("span", { class: "server-probe-latency" }, `${probe.latency_ms} ms`) : null,
+        probe.url ? el("span", { class: "server-probe-url" }, probe.url) : null,
+      ),
+      probe.message ? el("div", { class: "server-probe-msg" }, probe.message) : null,
+      probe.hint ? el("div", { class: "server-probe-hint" }, probe.hint) : null,
+    );
+  }
+
+  function renderServerProbe(entry) {
+    if (!entry) return null;
+    if (entry.loading) {
+      return el("div", { class: "server-probe" }, el("span", { class: "muted" }, "Testing connection…"));
+    }
+    const res = entry.result;
+    if (!res) return null;
+    const ok = !!res.ok;
+    const parts = [];
+    if (res.error) parts.push(el("div", { class: "server-probe-msg" }, res.error));
+    if (res.api) parts.push(renderProbeLine("API", res.api));
+    if (res.auth) parts.push(renderProbeLine("Auth", res.auth));
+    if (!parts.length) parts.push(el("div", { class: "server-probe-msg" }, ok ? "Connection succeeded." : "Connection failed."));
+    return el("div", { class: `server-probe ${ok ? "ok" : "fail"}` }, parts);
+  }
+
+  function serverBadges({ isActive = false, isLocal = false, allowInvalidCerts = false, envOverride = false }) {
+    const out = [];
+    if (isActive) out.push(el("span", { class: "server-badge ok" }, "Active"));
+    if (isLocal) out.push(el("span", { class: "server-badge" }, "Local"));
+    if (allowInvalidCerts) out.push(el("span", { class: "server-badge warn" }, "Self-signed TLS"));
+    if (envOverride) out.push(el("span", { class: "server-badge info" }, "Env override"));
+    return out;
+  }
+
+  function renderServersView(container, { standalone }) {
+    const data = SRV.data;
+    const closeBtn = standalone
+      ? el("button", { class: "btn-secondary btn-small", type: "button", onclick: closeStandaloneServers }, "← Back to sign in")
+      : el(
+          "button",
+          {
+            class: "btn-secondary btn-small",
+            type: "button",
+            title: `Close this tab (${fmtShortcut("Ctrl+W")})`,
+            onclick: () => run(() => closeTab(SERVERS_TAB)),
+          },
+          "Close",
+        );
+
+    const head = el(
+      "div",
+      { class: "servers-head" },
+      el(
+        "div",
+        { class: "servers-head-text" },
+        el("h2", {}, "Servers"),
+        el("p", { class: "muted" }, "Connect Dakiya to a live, self-hosted, or local backend server."),
+      ),
+      closeBtn,
+    );
+
+    const bodyNodes = [];
+
+    if (SRV.error && !data) {
+      bodyNodes.push(
+        el(
+          "div",
+          { class: "server-error-banner", role: "alert" },
+          el("span", {}, SRV.error),
+          el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(loadServers) }, "Retry"),
+        ),
+      );
+    } else if (!data && SRV.loading) {
+      bodyNodes.push(skeletonCards(2));
+    } else if (data) {
+      if (data.env_override) {
+        bodyNodes.push(
+          el(
+            "div",
+            { class: "server-env-note", role: "status" },
+            el(
+              "span",
+              {},
+              el("code", {}, "DAKIYA_API_URL"),
+              " / ",
+              el("code", {}, "DAKIYA_AUTH_URL"),
+              " was set at launch; switching here overrides it for this session.",
+            ),
+          ),
+        );
+      }
+
+      // Active server card
+      const active = data.active;
+      const activeHasAuth = !!(active.auth_url && !sameServerUrl(active.auth_url, active.api_url));
+      const activeTest = SRV.rowTests.__active__;
+      bodyNodes.push(
+        el(
+          "div",
+          { class: "servers-card" },
+          el("h3", { class: "servers-card-title" }, "Active server"),
+          el(
+            "div",
+            { class: "server-row" },
+            el(
+              "div",
+              { class: "server-row-top" },
+              el(
+                "div",
+                { class: "server-row-main" },
+                el(
+                  "div",
+                  { class: "server-row-title" },
+                  el("span", { class: "server-row-name" }, active.name || "Built-in default"),
+                  serverBadges({
+                    isActive: true,
+                    isLocal: isLocalServerUrl(active.api_url),
+                    allowInvalidCerts: !!active.allow_invalid_certs,
+                    envOverride: !!active.env_override,
+                  }),
+                ),
+                el(
+                  "div",
+                  { class: "server-row-meta" },
+                  el("span", { class: "server-row-url" }, active.api_url),
+                  activeHasAuth ? el("span", { class: "server-row-url secondary" }, `Auth: ${active.auth_url}`) : null,
+                ),
+              ),
+              el(
+                "div",
+                { class: "server-row-actions" },
+                el(
+                  "button",
+                  {
+                    class: "btn-secondary btn-small",
+                    type: "button",
+                    disabled: !!(activeTest && activeTest.loading),
+                    onclick: () => run(() => testRowServer("__active__", active.api_url, active.auth_url, active.allow_invalid_certs)),
+                  },
+                  activeTest && activeTest.loading ? "Testing…" : "Test",
+                ),
+              ),
+            ),
+            renderServerProbe(activeTest),
+          ),
+        ),
+      );
+
+      // Saved servers list (always includes Built-in default row)
+      const listRows = [];
+      const defaultIsActive = !active.id && !data.env_override;
+      const defaultHasAuth = !!(data.default_auth_url && !sameServerUrl(data.default_auth_url, data.default_api_url));
+      const defaultTest = SRV.rowTests.__default__;
+      listRows.push(
+        el(
+          "div",
+          { class: "server-row is-default" + (defaultIsActive ? " is-active" : "") },
+          el(
+            "div",
+            { class: "server-row-top" },
+            el(
+              "div",
+              { class: "server-row-main" },
+              el(
+                "div",
+                { class: "server-row-title" },
+                el("span", { class: "server-row-name" }, "Built-in default"),
+                serverBadges({
+                  isActive: defaultIsActive,
+                  isLocal: isLocalServerUrl(data.default_api_url),
+                }),
+              ),
+              el(
+                "div",
+                { class: "server-row-meta" },
+                el("span", { class: "server-row-url" }, data.default_api_url),
+                defaultHasAuth ? el("span", { class: "server-row-url secondary" }, `Auth: ${data.default_auth_url}`) : null,
+              ),
+            ),
+            el(
+              "div",
+              { class: "server-row-actions" },
+              el(
+                "button",
+                {
+                  class: defaultIsActive ? "btn-secondary btn-small" : "btn-primary btn-small",
+                  type: "button",
+                  disabled: defaultIsActive || SRV.busy,
+                  onclick: () => run(() => selectServerProfile(null, "Built-in default")),
+                },
+                "Connect",
+              ),
+              el(
+                "button",
+                {
+                  class: "btn-secondary btn-small",
+                  type: "button",
+                  disabled: !!(defaultTest && defaultTest.loading),
+                  onclick: () => run(() => testRowServer("__default__", data.default_api_url, data.default_auth_url, false)),
+                },
+                defaultTest && defaultTest.loading ? "Testing…" : "Test",
+              ),
+            ),
+          ),
+          renderServerProbe(defaultTest),
+        ),
+      );
+
+      for (const srv of data.servers || []) {
+        const isActive = active.id === srv.id && !data.env_override;
+        const hasAuth = !!(srv.auth_url && !sameServerUrl(srv.auth_url, srv.api_url));
+        const rowTest = SRV.rowTests[srv.id];
+        listRows.push(
+          el(
+            "div",
+            { class: "server-row" + (isActive ? " is-active" : "") },
+            el(
+              "div",
+              { class: "server-row-top" },
+              el(
+                "div",
+                { class: "server-row-main" },
+                el(
+                  "div",
+                  { class: "server-row-title" },
+                  el("span", { class: "server-row-name" }, srv.name),
+                  serverBadges({
+                    isActive,
+                    isLocal: isLocalServerUrl(srv.api_url),
+                    allowInvalidCerts: !!srv.allow_invalid_certs,
+                  }),
+                ),
+                el(
+                  "div",
+                  { class: "server-row-meta" },
+                  el("span", { class: "server-row-url" }, srv.api_url),
+                  hasAuth ? el("span", { class: "server-row-url secondary" }, `Auth: ${srv.auth_url}`) : null,
+                ),
+              ),
+              el(
+                "div",
+                { class: "server-row-actions" },
+                el(
+                  "button",
+                  {
+                    class: isActive ? "btn-secondary btn-small" : "btn-primary btn-small",
+                    type: "button",
+                    disabled: isActive || SRV.busy,
+                    onclick: () => run(() => selectServerProfile(srv.id, srv.name)),
+                  },
+                  "Connect",
+                ),
+                el(
+                  "button",
+                  {
+                    class: "btn-secondary btn-small",
+                    type: "button",
+                    disabled: !!(rowTest && rowTest.loading),
+                    onclick: () => run(() => testRowServer(srv.id, srv.api_url, srv.auth_url, srv.allow_invalid_certs)),
+                  },
+                  rowTest && rowTest.loading ? "Testing…" : "Test",
+                ),
+                el(
+                  "button",
+                  {
+                    class: "btn-secondary btn-small",
+                    type: "button",
+                    disabled: SRV.busy,
+                    onclick: () => startEditServer(srv),
+                  },
+                  "Edit",
+                ),
+                el(
+                  "button",
+                  {
+                    class: "btn-danger-quiet btn-small",
+                    type: "button",
+                    disabled: SRV.busy,
+                    onclick: () => run(() => deleteServerProfile(srv)),
+                  },
+                  "Delete",
+                ),
+              ),
+            ),
+            renderServerProbe(rowTest),
+          ),
+        );
+      }
+
+      bodyNodes.push(
+        el(
+          "div",
+          { class: "servers-card" },
+          el("h3", { class: "servers-card-title" }, "Saved servers"),
+          el("div", { class: "servers-list" }, listRows),
+        ),
+      );
+    }
+
+    // Add / Edit server form card
+    const isEditing = !!SRV.editingId;
+    const nameInput = el("input", {
+      class: "kv-input server-form-name",
+      type: "text",
+      placeholder: "e.g. Production or Local Dev",
+      maxlength: "80",
+      required: true,
+      value: SRV.form.name,
+      oninput: (e) => {
+        SRV.form.name = e.target.value;
+      },
+    });
+    const apiInput = el("input", {
+      class: "kv-input mono",
+      type: "text",
+      placeholder: "https://api.example.com or http://127.0.0.1:8000",
+      required: true,
+      spellcheck: false,
+      autocomplete: "off",
+      value: SRV.form.api_url,
+      oninput: (e) => {
+        SRV.form.api_url = e.target.value;
+      },
+    });
+    const authInput = el("input", {
+      class: "kv-input mono",
+      type: "text",
+      placeholder: "Leave blank if same as API URL",
+      spellcheck: false,
+      autocomplete: "off",
+      value: SRV.form.auth_url,
+      oninput: (e) => {
+        SRV.form.auth_url = e.target.value;
+      },
+    });
+    const tlsCheckbox = el("input", {
+      type: "checkbox",
+      checked: !!SRV.form.allow_invalid_certs,
+      onchange: (e) => {
+        SRV.form.allow_invalid_certs = e.target.checked;
+      },
+    });
+
+    const formCard = el(
+      "form",
+      {
+        class: "servers-card server-form",
+        onsubmit: (e) => {
+          e.preventDefault();
+          run(() => submitServerForm(true));
+        },
+      },
+      el(
+        "div",
+        { class: "servers-card-head" },
+        el("h3", { class: "servers-card-title" }, isEditing ? "Edit server" : "Add server"),
+        isEditing
+          ? el(
+              "button",
+              {
+                class: "btn-secondary btn-small",
+                type: "button",
+                disabled: SRV.busy,
+                onclick: () => {
+                  resetServerForm();
+                  renderCurrentServersView();
+                },
+              },
+              "Cancel edit",
+            )
+          : null,
+      ),
+      !isEditing
+        ? el(
+            "div",
+            { class: "server-presets" },
+            el("span", { class: "server-presets-label" }, "Presets:"),
+            ...SERVER_PRESETS.map((p) =>
+              el(
+                "button",
+                {
+                  class: "btn-secondary btn-small",
+                  type: "button",
+                  disabled: SRV.busy,
+                  onclick: () => {
+                    SRV.form = {
+                      name: p.name,
+                      api_url: p.api_url,
+                      auth_url: p.auth_url,
+                      allow_invalid_certs: p.allow_invalid_certs,
+                    };
+                    SRV.formError = null;
+                    SRV.testResult = null;
+                    renderCurrentServersView();
+                  },
+                },
+                p.label,
+              ),
+            ),
+          )
+        : null,
+      el(
+        "div",
+        { class: "server-form-grid" },
+        labelled("Name", nameInput),
+        labelled("API URL", apiInput),
+      ),
+      el(
+        "div",
+        { class: "field" },
+        el("span", { class: "field-label" }, "Auth URL (optional)"),
+        authInput,
+        el("p", { class: "field-help" }, "Only needed when using a separate Authelia / SSO origin (e.g. https://auth.example.com)."),
+      ),
+      el(
+        "div",
+        { class: "server-form-check" },
+        el("label", {}, tlsCheckbox, el("span", {}, "Allow self-signed / invalid TLS certificates")),
+        el(
+          "p",
+          { class: "field-help" },
+          "Only enable for local or trusted test servers with a private CA. Does not affect requests you send from the editor.",
+        ),
+      ),
+      SRV.formError ? el("div", { class: "server-error-banner", role: "alert" }, el("span", {}, SRV.formError)) : null,
+      SRV.testing ? renderServerProbe({ loading: true }) : SRV.testResult ? renderServerProbe({ loading: false, result: SRV.testResult }) : null,
+      el(
+        "div",
+        { class: "server-form-actions" },
+        el(
+          "button",
+          {
+            class: "btn-secondary",
+            type: "button",
+            disabled: SRV.testing || SRV.busy,
+            onclick: () => run(testFormServer),
+          },
+          SRV.testing ? "Testing…" : "Test connection",
+        ),
+        el("span", { class: "spacer" }),
+        el(
+          "button",
+          {
+            class: "btn-secondary",
+            type: "button",
+            disabled: SRV.busy,
+            onclick: () => run(() => submitServerForm(false)),
+          },
+          "Save server",
+        ),
+        el(
+          "button",
+          {
+            class: "btn-primary",
+            type: "submit",
+            disabled: SRV.busy,
+          },
+          "Save & connect",
+        ),
+      ),
+    );
+
+    bodyNodes.push(formCard);
+
+    if (standalone) {
+      const own = container.scrollTop;
+      container.replaceChildren(el("div", { class: "servers-shell" }, head, ...bodyNodes));
+      container.scrollTop = own;
+    } else {
+      redrawKeepingScroll(container, () => [head, el("div", { class: "admin-body" }, el("div", { class: "servers-shell in-tab" }, bodyNodes))]);
+    }
+  }
+
   // ---------- Startup ----------
 
   function init() {
@@ -9138,6 +9988,7 @@
       window.__TAURI__.event.listen("menu-action", (event) => {
         const id = event.payload;
         if (id === "app.check_updates") run(() => checkForUpdates(true));
+        else if (id === "app.servers") run(openServersPage);
         else if (id === "app.tls_exceptions") openTlsExceptions();
         else if (id === "app.mcp") openMcpDialog();
         else if (id === "app.sign_out" && S.me) run(signOut);
@@ -9188,6 +10039,9 @@
           button.disabled = false;
         });
     };
+
+    const loginServerBtn = $("login-server-btn");
+    if (loginServerBtn) loginServerBtn.onclick = () => run(openServersPage);
 
     const localBtn = $("local-btn");
     if (localBtn) {

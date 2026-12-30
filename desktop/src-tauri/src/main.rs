@@ -51,6 +51,7 @@ fn is_binary_body(content_type: &str, bytes: &[u8]) -> bool {
 
 mod local;
 mod mcp;
+mod servers;
 
 #[derive(Serialize, Deserialize, Clone)]
 struct KeyValue {
@@ -61,8 +62,14 @@ struct KeyValue {
 // ---------- App state and sessions ----------
 
 struct AppState {
-    api_base: String,
-    auth_base: String,
+    /// Currently active Dakiya API/Auth server origins and TLS preference.
+    server: Mutex<servers::ActiveServer>,
+    /// Normalized compile-time default API origin.
+    default_api_url: String,
+    /// Normalized compile-time default Auth origin.
+    default_auth_url: String,
+    /// True when `DAKIYA_API_URL` or `DAKIYA_AUTH_URL` was set at startup.
+    env_override: bool,
     /// The Authelia session: a cookie-enabled client and its cookie jar. Replaced on sign-out.
     session: Mutex<Session>,
     /// The account this window is signed in as.
@@ -263,13 +270,6 @@ struct Session {
     jar: Arc<Jar>,
 }
 
-fn env_url(name: &str, default: &str) -> String {
-    std::env::var(name)
-        .unwrap_or_else(|_| default.to_string())
-        .trim_end_matches('/')
-        .to_string()
-}
-
 /// True for development hosts: localhost and names under .localhost.
 fn is_local_dev_url(url: &str) -> bool {
     reqwest::Url::parse(url)
@@ -279,20 +279,29 @@ fn is_local_dev_url(url: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn new_session(state: &AppState) -> Result<Session, String> {
-    build_session(&state.api_base)
+fn current_server(state: &AppState) -> Result<servers::ActiveServer, String> {
+    state
+        .server
+        .lock()
+        .map(|guard| guard.clone())
+        .map_err(|_| "Internal error: server lock poisoned.".to_string())
+}
+
+fn build_session_for(server: &servers::ActiveServer) -> Result<Session, String> {
+    build_session(&server.api_url, server.allow_invalid_certs)
 }
 
 /// Builds the client used for Dakiya's own API and sign-in.
 ///
-/// The local Caddy CA is accepted only in development: DAKIYA_ACCEPT_INVALID_CERTS=1, or a
-/// debug build talking to a *.localhost server (so a copy opened from the taskbar works too).
-/// Release builds never accept it on their own. The client for user requests (send_request) is
-/// always strict.
-fn build_session(api_base: &str) -> Result<Session, String> {
-    let accept_invalid = std::env::var("DAKIYA_ACCEPT_INVALID_CERTS")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+/// The local Caddy CA is accepted when the selected server profile opts in
+/// (`allow_invalid_certs`), when `DAKIYA_ACCEPT_INVALID_CERTS=1`, or in a debug build talking
+/// to a `*.localhost` server. Release builds never accept it on their own. The client for
+/// user requests (`send_request`) is always strict unless the user explicitly adds an exception.
+fn build_session(api_base: &str, allow_invalid_certs: bool) -> Result<Session, String> {
+    let accept_invalid = allow_invalid_certs
+        || std::env::var("DAKIYA_ACCEPT_INVALID_CERTS")
+            .map(|v| v == "1")
+            .unwrap_or(false)
         || (cfg!(debug_assertions) && is_local_dev_url(api_base));
     let jar = Arc::new(Jar::default());
     let client = reqwest::Client::builder()
@@ -302,6 +311,21 @@ fn build_session(api_base: &str) -> Result<Session, String> {
         .build()
         .map_err(|e| format!("Could not create HTTP client: {e}"))?;
     Ok(Session { client, jar })
+}
+
+fn reset_session_for(state: &AppState, next: servers::ActiveServer) -> Result<(), String> {
+    let fresh = build_session_for(&next)?;
+    *state
+        .server
+        .lock()
+        .map_err(|_| "Internal error: server lock poisoned.".to_string())? = next;
+    replace_session(state, fresh)?;
+    set_user(state, None)?;
+    *state
+        .local_mode
+        .lock()
+        .map_err(|_| "State lock failed.".to_string())? = false;
+    Ok(())
 }
 
 fn current_session(state: &AppState) -> Result<Session, String> {
@@ -410,9 +434,9 @@ fn update_accounts(state: &AppState, change: impl FnOnce(&mut AccountsFile)) {
     }
 }
 
-fn keyring_entry(state: &AppState, username: &str) -> Result<keyring::Entry, String> {
+fn keyring_entry(server: &servers::ActiveServer, username: &str) -> Result<keyring::Entry, String> {
     // One entry per Dakiya server and account, so a dev and a production install never mix.
-    keyring::Entry::new(KEYRING_SERVICE, &format!("{}#{}", state.auth_base, username))
+    keyring::Entry::new(KEYRING_SERVICE, &format!("{}#{}", server.auth_url, username))
         .map_err(|e| format!("Could not open the credential store: {e}"))
 }
 
@@ -424,16 +448,21 @@ fn cookie_header(jar: &Jar, base: &str) -> String {
         .unwrap_or_default()
 }
 
-fn store_session(state: &AppState, username: &str, session: &Session) -> Result<(), String> {
+fn store_session(
+    state: &AppState,
+    server: &servers::ActiveServer,
+    username: &str,
+    session: &Session,
+) -> Result<(), String> {
     let cookies = StoredCookies {
-        auth: cookie_header(&session.jar, &state.auth_base),
-        api: cookie_header(&session.jar, &state.api_base),
+        auth: cookie_header(&session.jar, &server.auth_url),
+        api: cookie_header(&session.jar, &server.api_url),
     };
     if cookies.auth.is_empty() && cookies.api.is_empty() {
         return Ok(());
     }
     let text = serde_json::to_string(&cookies).map_err(|e| e.to_string())?;
-    keyring_entry(state, username)?
+    keyring_entry(server, username)?
         .set_password(&text)
         .map_err(|e| format!("Could not save the session: {e}"))?;
     update_accounts(state, |f| {
@@ -443,8 +472,8 @@ fn store_session(state: &AppState, username: &str, session: &Session) -> Result<
     Ok(())
 }
 
-fn forget_account(state: &AppState, username: &str) {
-    if let Ok(entry) = keyring_entry(state, username) {
+fn forget_account(state: &AppState, server: &servers::ActiveServer, username: &str) {
+    if let Ok(entry) = keyring_entry(server, username) {
         // NoEntry is fine: nothing was stored.
         let _ = entry.delete_credential();
     }
@@ -454,8 +483,8 @@ fn forget_account(state: &AppState, username: &str) {
     });
 }
 
-fn load_stored_cookies(state: &AppState, username: &str) -> Option<StoredCookies> {
-    let text = keyring_entry(state, username).ok()?.get_password().ok()?;
+fn load_stored_cookies(server: &servers::ActiveServer, username: &str) -> Option<StoredCookies> {
+    let text = keyring_entry(server, username).ok()?.get_password().ok()?;
     serde_json::from_str(&text).ok()
 }
 
@@ -469,9 +498,9 @@ fn restore_cookies(jar: &Jar, base: &str, header: &str) {
 }
 
 /// Reads /api/me/ with a session. Ok(None) means the session is not valid (any more).
-async fn fetch_me(state: &AppState, client: &reqwest::Client) -> Result<Option<Value>, String> {
+async fn fetch_me(server: &servers::ActiveServer, client: &reqwest::Client) -> Result<Option<Value>, String> {
     let response = client
-        .get(format!("{}/api/me/", state.api_base))
+        .get(format!("{}/api/me/", server.api_url))
         .send()
         .await
         .map_err(|e| format!("Could not reach the API: {e}"))?;
@@ -507,19 +536,20 @@ fn activate(state: &AppState, username: &str, session: Session) -> Result<(), St
 
 /// Tries a stored session. Ok(None) when there is none or it has ended (it is then forgotten).
 async fn try_stored(state: &AppState, username: &str) -> Result<Option<Value>, String> {
-    let Some(cookies) = load_stored_cookies(state, username) else {
+    let server = current_server(state)?;
+    let Some(cookies) = load_stored_cookies(&server, username) else {
         return Ok(None);
     };
-    let session = new_session(state)?;
-    restore_cookies(&session.jar, &state.auth_base, &cookies.auth);
-    restore_cookies(&session.jar, &state.api_base, &cookies.api);
-    match fetch_me(state, &session.client).await? {
+    let session = build_session_for(&server)?;
+    restore_cookies(&session.jar, &server.auth_url, &cookies.auth);
+    restore_cookies(&session.jar, &server.api_url, &cookies.api);
+    match fetch_me(&server, &session.client).await? {
         Some(me) => {
             activate(state, username, session)?;
             Ok(Some(me))
         }
         None => {
-            forget_account(state, username);
+            forget_account(state, &server, username);
             Ok(None)
         }
     }
@@ -527,18 +557,19 @@ async fn try_stored(state: &AppState, username: &str) -> Result<Option<Value>, S
 
 /// Earlier versions kept one session per server, without the account name. Moves it over once.
 async fn migrate_legacy(state: &AppState) -> Result<Option<Value>, String> {
-    let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &state.auth_base) else {
+    let server = current_server(state)?;
+    let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &server.auth_url) else {
         return Ok(None);
     };
     let Ok(text) = entry.get_password() else { return Ok(None) };
     let _ = entry.delete_credential();
     let Ok(cookies) = serde_json::from_str::<StoredCookies>(&text) else { return Ok(None) };
-    let session = new_session(state)?;
-    restore_cookies(&session.jar, &state.auth_base, &cookies.auth);
-    restore_cookies(&session.jar, &state.api_base, &cookies.api);
-    let Some(me) = fetch_me(state, &session.client).await? else { return Ok(None) };
+    let session = build_session_for(&server)?;
+    restore_cookies(&session.jar, &server.auth_url, &cookies.auth);
+    restore_cookies(&session.jar, &server.api_url, &cookies.api);
+    let Some(me) = fetch_me(&server, &session.client).await? else { return Ok(None) };
     let username = me.get("username").and_then(Value::as_str).unwrap_or_default().to_string();
-    let _ = store_session(state, &username, &session);
+    let _ = store_session(state, &server, &username, &session);
     activate(state, &username, session)?;
     Ok(Some(me))
 }
@@ -566,10 +597,13 @@ async fn restore_session(state: State<'_, AppState>) -> Result<Option<Value>, St
 /// Accounts with a stored session on this machine, for "Continue as …" on the sign-in page.
 #[tauri::command]
 fn remembered_accounts(state: State<'_, AppState>) -> Vec<String> {
+    let Ok(server) = current_server(&state) else {
+        return Vec::new();
+    };
     read_accounts(&state)
         .accounts
         .into_iter()
-        .filter(|a| load_stored_cookies(&state, a).is_some())
+        .filter(|a| load_stored_cookies(&server, a).is_some())
         .collect()
 }
 
@@ -586,7 +620,9 @@ async fn use_account(state: State<'_, AppState>, username: String) -> Result<Val
 /// Removes a remembered account from this machine without signing it out elsewhere.
 #[tauri::command]
 fn forget_remembered(state: State<'_, AppState>, username: String) {
-    forget_account(&state, &username);
+    if let Ok(server) = current_server(&state) {
+        forget_account(&state, &server, &username);
+    }
 }
 
 // ---------- Sign-in ----------
@@ -609,8 +645,9 @@ async fn login(
     remember: Option<bool>,
 ) -> Result<Value, String> {
     let remember = remember.unwrap_or(false);
+    let server = current_server(&state)?;
     // Start from a clean session so cookies of an earlier user never carry over.
-    let session = new_session(&state)?;
+    let session = build_session_for(&server)?;
     let client = session.client.clone();
     let body = FirstFactorBody {
         username: username.trim(),
@@ -619,7 +656,7 @@ async fn login(
     };
 
     let response = client
-        .post(format!("{}/api/firstfactor", state.auth_base))
+        .post(format!("{}/api/firstfactor", server.auth_url))
         .json(&body)
         .send()
         .await
@@ -629,7 +666,7 @@ async fn login(
         return Err("Sign-in failed. Check your username and password.".to_string());
     }
 
-    let me = fetch_me(&state, &client)
+    let me = fetch_me(&server, &client)
         .await
         .map_err(|e| format!("Signed in, but {e}"))?
         .ok_or_else(|| "Signed in, but the API did not accept the session.".to_string())?;
@@ -638,11 +675,11 @@ async fn login(
 
     if remember {
         // Not fatal: the user is signed in either way, just not remembered.
-        if let Err(e) = store_session(&state, &account, &session) {
+        if let Err(e) = store_session(&state, &server, &account, &session) {
             eprintln!("{e}");
         }
     } else {
-        forget_account(&state, &account);
+        forget_account(&state, &server, &account);
     }
     *state.local_mode.lock().map_err(|_| "State lock failed.".to_string())? = false;
     activate(&state, &account, session)?;
@@ -658,14 +695,15 @@ async fn logout(state: State<'_, AppState>) -> Result<(), String> {
         set_user(&state, None)?;
         return Ok(());
     }
+    let server = current_server(&state)?;
     let client = current_client(&state)?;
     // Best effort: sign-out on this machine must work even when the server is unreachable.
-    let _ = client.post(format!("{}/api/logout", state.auth_base)).send().await;
+    let _ = client.post(format!("{}/api/logout", server.auth_url)).send().await;
     if let Some(username) = current_user(&state) {
-        forget_account(&state, &username);
+        forget_account(&state, &server, &username);
     }
     set_user(&state, None)?;
-    replace_session(&state, new_session(&state)?)
+    replace_session(&state, build_session_for(&server)?)
 }
 
 // ---------- Dakiya API proxy ----------
@@ -700,7 +738,8 @@ fn validate_api_url(api_base: &str, path: &str) -> Result<reqwest::Url, String> 
 /// Calls the Dakiya backend. The path must start with /api/ so the webview cannot reach other hosts.
 #[tauri::command]
 async fn api_call(state: State<'_, AppState>, call: ApiCall) -> Result<Value, String> {
-    let url = validate_api_url(&state.api_base, &call.path)?;
+    let server = current_server(&state)?;
+    let url = validate_api_url(&server.api_url, &call.path)?;
     let method = call.method.trim().to_ascii_uppercase();
     if !ALLOWED_METHODS.contains(&method.as_str()) {
         return Err(format!("Unsupported method: {method}"));
@@ -1644,7 +1683,8 @@ impl mcp::McpBackend for AppMcpBackend {
                 }
                 return res;
             }
-            let url = validate_api_url(&state.api_base, path)?;
+            let server = current_server(&state)?;
+            let url = validate_api_url(&server.api_url, path)?;
             let req_method =
                 reqwest::Method::from_bytes(method_upper.as_bytes()).map_err(|e| format!("Invalid method: {e}"))?;
             let client = current_client(&state)?;
@@ -1893,6 +1933,271 @@ fn mcp_stop(state: State<'_, AppState>) -> Result<mcp::McpStatus, String> {
     Ok(state.mcp_server.status(&cfg))
 }
 
+// ---------- Server management ----------
+
+const SERVER_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn build_servers_state(
+    state: &AppState,
+    cfg: servers::ServersConfig,
+    session_reset: bool,
+) -> Result<servers::ServersState, String> {
+    let active = current_server(state)?;
+    let env_override = active.env_override;
+    Ok(servers::ServersState {
+        active,
+        default_api_url: state.default_api_url.clone(),
+        default_auth_url: state.default_auth_url.clone(),
+        env_override,
+        servers: cfg.servers,
+        session_reset,
+    })
+}
+
+fn build_probe_client(origin_url: &str, allow_invalid: bool) -> Result<reqwest::Client, String> {
+    let initial_host = reqwest::Url::parse(origin_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if allow_invalid && attempt.url().host_str().map(str::to_ascii_lowercase) != initial_host {
+            return attempt.stop();
+        }
+        if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    });
+    reqwest::Client::builder()
+        .connect_timeout(SERVER_PROBE_TIMEOUT)
+        .timeout(SERVER_PROBE_TIMEOUT)
+        .redirect(policy)
+        .danger_accept_invalid_certs(allow_invalid)
+        .build()
+        .map_err(|e| format!("Could not create HTTP client: {e}"))
+}
+
+async fn probe_url(client: &reqwest::Client, url: &str) -> Result<(u16, u64), (u64, String, Option<String>)> {
+    let started = Instant::now();
+    match client.get(url).send().await {
+        Ok(resp) => Ok((resp.status().as_u16(), started.elapsed().as_millis() as u64)),
+        Err(err) => {
+            let causes = error_causes(&err);
+            let (kind, hint) = classify(&err, &causes);
+            let detail = causes.last().cloned().unwrap_or_else(|| err.to_string());
+            Err((started.elapsed().as_millis() as u64, format!("{kind} error: {detail}"), hint))
+        }
+    }
+}
+
+#[tauri::command]
+fn list_servers(state: State<'_, AppState>) -> Result<servers::ServersState, String> {
+    let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+    let cfg = servers::load_config(dir.as_deref());
+    build_servers_state(&state, cfg, false)
+}
+
+#[tauri::command]
+fn save_server(
+    state: State<'_, AppState>,
+    input: servers::SaveServerInput,
+    activate: Option<bool>,
+) -> Result<servers::ServersState, String> {
+    let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+    let mut cfg = servers::load_config(dir.as_deref());
+    let profile = servers::upsert_server(&mut cfg, input)?;
+    let should_activate = activate.unwrap_or(false);
+    let active_before = current_server(&state)?;
+    let is_current = active_before.id.as_deref() == Some(profile.id.as_str());
+    let endpoint_changed = is_current
+        && (active_before.api_url != profile.api_url
+            || active_before.auth_url != profile.auth_url
+            || active_before.allow_invalid_certs != profile.allow_invalid_certs);
+
+    if should_activate {
+        cfg.active_id = Some(profile.id.clone());
+    }
+    let session_reset = should_activate || endpoint_changed;
+    let fresh = if session_reset {
+        Some(build_session_for(&servers::ActiveServer::from_profile(&profile))?)
+    } else {
+        None
+    };
+
+    servers::save_config(dir.as_deref(), &cfg)?;
+
+    if let Some(session) = fresh {
+        let next = servers::ActiveServer::from_profile(&profile);
+        *state
+            .server
+            .lock()
+            .map_err(|_| "Internal error: server lock poisoned.".to_string())? = next;
+        replace_session(&state, session)?;
+        set_user(&state, None)?;
+        *state
+            .local_mode
+            .lock()
+            .map_err(|_| "State lock failed.".to_string())? = false;
+    } else if is_current && active_before.name.as_deref() != Some(profile.name.as_str()) {
+        state
+            .server
+            .lock()
+            .map_err(|_| "Internal error: server lock poisoned.".to_string())?
+            .name = Some(profile.name);
+    }
+
+    build_servers_state(&state, cfg, session_reset)
+}
+
+#[tauri::command]
+fn delete_server(state: State<'_, AppState>, id: String) -> Result<servers::ServersState, String> {
+    let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+    let mut cfg = servers::load_config(dir.as_deref());
+    let was_active = servers::remove_server(&mut cfg, &id)?;
+    let active_before = current_server(&state)?;
+    let reset_active = was_active || active_before.id.as_deref() == Some(id.as_str());
+
+    servers::save_config(dir.as_deref(), &cfg)?;
+
+    if reset_active {
+        let next = servers::ActiveServer::from_defaults(&state.default_api_url, &state.default_auth_url);
+        reset_session_for(&state, next)?;
+    }
+
+    build_servers_state(&state, cfg, reset_active)
+}
+
+#[tauri::command]
+fn select_server(state: State<'_, AppState>, id: Option<String>) -> Result<servers::ServersState, String> {
+    let dir = state.data_dir.lock().map_err(|_| "Data dir lock failed.".to_string())?.clone();
+    let mut cfg = servers::load_config(dir.as_deref());
+    let next = match id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(target_id) => {
+            let Some(profile) = cfg.servers.iter().find(|s| s.id == target_id) else {
+                return Err("Server not found.".to_string());
+            };
+            cfg.active_id = Some(profile.id.clone());
+            servers::ActiveServer::from_profile(profile)
+        }
+        None => {
+            cfg.active_id = None;
+            servers::ActiveServer::from_defaults(&state.default_api_url, &state.default_auth_url)
+        }
+    };
+
+    let fresh = build_session_for(&next)?;
+    servers::save_config(dir.as_deref(), &cfg)?;
+    *state
+        .server
+        .lock()
+        .map_err(|_| "Internal error: server lock poisoned.".to_string())? = next;
+    replace_session(&state, fresh)?;
+    set_user(&state, None)?;
+    *state
+        .local_mode
+        .lock()
+        .map_err(|_| "State lock failed.".to_string())? = false;
+
+    build_servers_state(&state, cfg, true)
+}
+
+#[tauri::command]
+async fn test_server_connection(
+    api_url: String,
+    auth_url: Option<String>,
+    allow_invalid_certs: Option<bool>,
+) -> Result<servers::ServerTestResult, String> {
+    let norm_api = servers::normalize_server_url(&api_url)?;
+    let norm_auth = match auth_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => servers::normalize_server_url(raw)?,
+        None => norm_api.clone(),
+    };
+    let allow_invalid = allow_invalid_certs.unwrap_or(false);
+
+    let api_client = build_probe_client(&norm_api, allow_invalid)?;
+    let health_url = format!("{norm_api}/healthz/");
+    let (api_probe_url, api_outcome) = match probe_url(&api_client, &health_url).await {
+        Ok((code @ (404 | 405), latency_ms)) => {
+            let me_url = format!("{norm_api}/api/me/");
+            match probe_url(&api_client, &me_url).await {
+                Ok(res) => (me_url, Ok(res)),
+                Err(_) => (health_url.clone(), Ok((code, latency_ms))),
+            }
+        }
+        other => (health_url, other),
+    };
+    let api = match api_outcome {
+        Ok((code, latency_ms)) => {
+            let (reachable, message) = match code {
+                200..=299 => (true, format!("API reachable (HTTP {code})")),
+                300..=399 => (true, format!("API reachable (redirect HTTP {code})")),
+                401 | 403 => (true, format!("API reachable (auth required, HTTP {code})")),
+                _ => (false, format!("API responded with HTTP {code}")),
+            };
+            servers::ProbeResult {
+                url: api_probe_url,
+                reachable,
+                status: Some(code),
+                latency_ms,
+                message,
+                hint: None,
+            }
+        }
+        Err((latency_ms, message, hint)) => servers::ProbeResult {
+            url: api_probe_url,
+            reachable: false,
+            status: None,
+            latency_ms,
+            message,
+            hint,
+        },
+    };
+
+    let auth = if norm_auth != norm_api {
+        let auth_client = build_probe_client(&norm_auth, allow_invalid)?;
+        let auth_probe_url = format!("{norm_auth}/api/state");
+        let probe = match probe_url(&auth_client, &auth_probe_url).await {
+            Ok((code, latency_ms)) => {
+                let (reachable, message) = match code {
+                    200..=299 => (true, format!("Auth service reachable (HTTP {code})")),
+                    300..=399 => (true, format!("Auth service reachable (redirect HTTP {code})")),
+                    400..=499 => (true, format!("Auth service reachable (HTTP {code})")),
+                    _ => (false, format!("Auth service returned server error (HTTP {code})")),
+                };
+                servers::ProbeResult {
+                    url: auth_probe_url,
+                    reachable,
+                    status: Some(code),
+                    latency_ms,
+                    message,
+                    hint: None,
+                }
+            }
+            Err((latency_ms, message, hint)) => servers::ProbeResult {
+                url: auth_probe_url,
+                reachable: false,
+                status: None,
+                latency_ms,
+                message,
+                hint,
+            },
+        };
+        Some(probe)
+    } else {
+        None
+    };
+
+    let ok = api.reachable && auth.as_ref().map(|a| a.reachable).unwrap_or(true);
+    let error = if ok {
+        None
+    } else if !api.reachable {
+        Some(api.message.clone())
+    } else {
+        auth.as_ref().filter(|a| !a.reachable).map(|a| a.message.clone())
+    };
+    Ok(servers::ServerTestResult { ok, api, auth, error })
+}
+
 #[cfg(target_os = "macos")]
 fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -1903,6 +2208,7 @@ fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
         let _ = win.set_title("");
     }
 
+    let servers_item = MenuItemBuilder::with_id("app.servers", "Servers…").build(app)?;
     let mcp_item = MenuItemBuilder::with_id("app.mcp", "MCP Server…").build(app)?;
     let check_updates = MenuItemBuilder::with_id("app.check_updates", "Check for Updates…").build(app)?;
     let cert_exc = MenuItemBuilder::with_id("app.tls_exceptions", "Certificate Exceptions…").build(app)?;
@@ -1910,6 +2216,7 @@ fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
     let app_menu = SubmenuBuilder::new(app, "Dakiya")
         .item(&PredefinedMenuItem::about(app, Some("About Dakiya"), None)?)
         .separator()
+        .item(&servers_item)
         .item(&mcp_item)
         .item(&check_updates)
         .item(&cert_exc)
@@ -1980,11 +2287,25 @@ fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
-    let api_base = env_url("DAKIYA_API_URL", option_env!("DAKIYA_API_URL").unwrap_or("https://api.dakiya.localhost"));
+    let default_api_raw = option_env!("DAKIYA_API_URL").unwrap_or("https://api.dakiya.localhost");
+    let default_auth_raw = option_env!("DAKIYA_AUTH_URL").unwrap_or("https://auth.dakiya.localhost");
+    let default_api_url = servers::normalize_or_trim(default_api_raw);
+    let default_auth_url = servers::normalize_or_trim(default_auth_raw);
+    let env_api = std::env::var("DAKIYA_API_URL").ok();
+    let env_auth = std::env::var("DAKIYA_AUTH_URL").ok();
+    let (initial_server, _cfg, env_override) = servers::resolve_initial_server(
+        None,
+        &default_api_url,
+        &default_auth_url,
+        env_api.as_deref(),
+        env_auth.as_deref(),
+    );
     let state = AppState {
-        session: Mutex::new(build_session(&api_base).expect("could not create the HTTP client")),
-        api_base,
-        auth_base: env_url("DAKIYA_AUTH_URL", option_env!("DAKIYA_AUTH_URL").unwrap_or("https://auth.dakiya.localhost")),
+        session: Mutex::new(build_session_for(&initial_server).expect("could not create the HTTP client")),
+        server: Mutex::new(initial_server),
+        default_api_url,
+        default_auth_url,
+        env_override,
         user: Mutex::new(None),
         instance: Mutex::new(None),
         data_dir: Mutex::new(None),
@@ -2007,6 +2328,21 @@ fn main() {
                 let instance = claim_slot(&dir);
                 let state = app.state::<AppState>();
                 *state.data_dir.lock().expect("data dir lock") = Some(dir.clone());
+                if !state.env_override {
+                    let (resolved, _, _) = servers::resolve_initial_server(
+                        Some(&dir),
+                        &state.default_api_url,
+                        &state.default_auth_url,
+                        None,
+                        None,
+                    );
+                    if resolved.id.is_some() {
+                        if let Ok(fresh) = build_session_for(&resolved) {
+                            *state.server.lock().expect("server lock") = resolved;
+                            *state.session.lock().expect("session lock") = fresh;
+                        }
+                    }
+                }
                 let cfg = mcp::load_config(Some(&dir));
                 *state.mcp_config.lock().expect("mcp config lock") = cfg.clone();
                 if cfg.enabled {
@@ -2050,7 +2386,12 @@ fn main() {
             mcp_status,
             mcp_update_config,
             mcp_rotate_token,
-            mcp_stop
+            mcp_stop,
+            list_servers,
+            save_server,
+            delete_server,
+            select_server,
+            test_server_connection
         ])
         .run(tauri::generate_context!())
         .expect("error while running Dakiya");
