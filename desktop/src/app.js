@@ -7927,9 +7927,16 @@
   // ---------- Accounts: several windows, one account each ----------
 
   // The account shows in the taskbar, so several open windows can be told apart.
+  // On macOS, TitleBarStyle::Overlay renders our custom brand header right next to the traffic lights,
+  // so keep the native title empty to avoid overlapping text.
   function setWindowTitle(me) {
     const win = appWindow();
-    if (win && win.setTitle) run(() => win.setTitle(me ? `Dakiya · ${me.username}` : "Dakiya"));
+    if (!win || !win.setTitle) return;
+    if (document.documentElement.classList.contains("platform-mac")) {
+      run(() => win.setTitle(""));
+      return;
+    }
+    run(() => win.setTitle(me ? `Dakiya · ${me.username}` : "Dakiya"));
   }
 
   // "Continue as …" for every account with a saved session on this computer.
