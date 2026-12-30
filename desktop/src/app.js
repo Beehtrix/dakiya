@@ -14,7 +14,7 @@
   const EDIT_ROLES = ["editor", "admin"];
   const REQUEST_TABS = ["Params", "Headers", "Body", "Auth"];
   const RESPONSE_TABS = ["Body", "Visualize", "Headers"];
-  const MASK = "********";
+  const { MASK, substitute, rowsToText, textToRows, utf8ToBase64, buildRequest } = window.DakiyaRequestUtils;
 
   const S = {
     me: null,
@@ -594,7 +594,7 @@
   // Expanded folders are a view preference, kept on this machine only.
   function loadExpanded(collectionId) {
     try {
-      return new Set(JSON.parse(localStorage.getItem(`fl.expanded.${collectionId}`) || "[]"));
+      return new Set(JSON.parse(localStorage.getItem(`dk.expanded.${collectionId}`) || "[]"));
     } catch {
       return new Set();
     }
@@ -604,7 +604,7 @@
     if (open) S.expanded.add(key);
     else S.expanded.delete(key);
     if (S.collection) {
-      localStorage.setItem(`fl.expanded.${S.collection.id}`, JSON.stringify([...S.expanded]));
+      localStorage.setItem(`dk.expanded.${S.collection.id}`, JSON.stringify([...S.expanded]));
     }
   }
 
@@ -720,7 +720,7 @@
   function showLogin() {
     S.me = null;
     setBooting(false);
-    localStorage.removeItem("fl.lastUser");
+    localStorage.removeItem("dk.lastUser");
     // Nothing of the previous account stays on screen or in memory.
     clearTimeout(saveTimer);
     for (const t of varTimers.values()) clearTimeout(t);
@@ -1007,7 +1007,7 @@
   // ---------- Request tabs ----------
 
   function tabsKey(workspaceId) {
-    return S.me ? `fl.tabs.${S.me.username}.${workspaceId}` : null;
+    return S.me ? `dk.tabs.${S.me.username}.${workspaceId}` : null;
   }
 
   function loadTabs(workspaceId) {
@@ -1798,15 +1798,6 @@
     return map;
   }
 
-  function substitute(text, map) {
-    return String(text ?? "").replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (match, key) => {
-      if (!Object.prototype.hasOwnProperty.call(map, key)) return match;
-      // The server masks secrets for viewers. Stop rather than send the mask as the credential.
-      if (map[key] === MASK) throw new Error(`Secret "${key}" needs editor access to send.`);
-      return map[key];
-    });
-  }
-
   // ---------- Variable-aware fields: colouring, {{ autocomplete, hover value ----------
 
   const VAR_RE = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
@@ -2104,20 +2095,7 @@
   }
 
   function resolveDraft(d, map = variableMap()) {
-    const rows = (list) => list.map((r) => ({ ...r, key: substitute(r.key, map), value: substitute(r.value, map) }));
-    return {
-      ...d,
-      url: substitute(d.url, map),
-      params: rows(d.params),
-      headers: rows(d.headers),
-      bodyRaw: substitute(d.bodyRaw, map),
-      bodyFields: rows(d.bodyFields),
-      auth: {
-        token: substitute(d.auth.token, map),
-        username: substitute(d.auth.username, map),
-        password: substitute(d.auth.password, map),
-      },
-    };
+    return window.DakiyaRequestUtils.resolveDraft(d, map);
   }
 
   // ---------- Environments and variables page ----------
@@ -3183,7 +3161,7 @@
           "Beautify",
         );
 
-    const wrapKey = `fl.wrap.${label}`;
+    const wrapKey = `dk.wrap.${label}`;
     let wrapOn = localStorage.getItem(wrapKey) === "1";
     const wrapBtn = el("button", { class: "code-icon", type: "button", title: "Word wrap", "aria-label": "Word wrap" }, icon("wrap"));
     const tools = el("div", { class: "code-tools" }, wrapBtn, beautify);
@@ -6010,41 +5988,6 @@
     }
   }
 
-  const oneLine = (v) => String(v ?? "").replace(/[\t\r\n]+/g, " ");
-
-  function rowsToText(rows) {
-    return rows.map((r) => `${r.enabled === false ? "// " : ""}${oneLine(r.key)}\t${oneLine(r.value)}`).join("\n");
-  }
-
-  // Accepts "key<Tab>value", "key: value" (Postman bulk edit) or a bare key, one row per line.
-  function textToRows(text) {
-    const rows = [];
-    for (const line of String(text).replace(/\r\n?/g, "\n").split("\n")) {
-      if (!line.trim()) continue;
-      let rest = line;
-      let enabled = true;
-      const off = /^\s*\/\/\s?/.exec(rest);
-      if (off) {
-        enabled = false;
-        rest = rest.slice(off[0].length);
-      }
-      let key = rest;
-      let value = "";
-      const tab = rest.indexOf("\t");
-      const colon = rest.indexOf(":");
-      if (tab >= 0) {
-        key = rest.slice(0, tab);
-        value = rest.slice(tab + 1).replace(/\t/g, " ");
-      } else if (colon > 0) {
-        key = rest.slice(0, colon);
-        value = rest.slice(colon + 1).replace(/^ /, "");
-      }
-      key = key.trim();
-      if (key) rows.push({ key, value, enabled });
-    }
-    return rows;
-  }
-
   // Text from the clipboard as rows; the rows copied here keep their extra fields.
   function clipRows(text) {
     if (ROWCLIP && ROWCLIP.text === text) return clone(ROWCLIP.rows);
@@ -6856,87 +6799,6 @@
 
   // ---------- Sending ----------
 
-  function buildRequest(d) {
-    let url;
-    try {
-      url = new URL(d.url.trim());
-    } catch {
-      throw new Error("Enter a full URL, including http:// or https://.");
-    }
-    for (const p of d.params) {
-      if (p.enabled !== false && p.key && p.key.trim()) url.searchParams.append(p.key.trim(), p.value || "");
-    }
-
-    const headers = d.headers
-      .filter((h) => h.enabled !== false && h.key && h.key.trim())
-      .map((h) => ({ key: h.key.trim(), value: h.value || "" }));
-    const hasHeader = (name) => headers.some((h) => h.key.toLowerCase() === name);
-
-    if (!hasHeader("authorization")) {
-      if (d.authType === "bearer" && d.auth.token) {
-        headers.push({ key: "Authorization", value: `Bearer ${d.auth.token}` });
-      } else if (d.authType === "basic") {
-        headers.push({ key: "Authorization", value: `Basic ${utf8ToBase64(`${d.auth.username}:${d.auth.password}`)}` });
-      }
-    }
-
-    let body = null;
-    if (d.bodyType === "raw") {
-      body = d.bodyRaw;
-      if (body && !hasHeader("content-type")) headers.push({ key: "Content-Type", value: "application/json" });
-      // As in Postman, // and /* */ comments in a JSON body are removed before it is sent. With
-      // another Content-Type (often text/plain from an import) they go too when what is left is JSON.
-      const type = headers.filter((h) => h.key.toLowerCase() === "content-type").pop();
-      if (body && type) {
-        const stripped = window.DakiyaSnippets.stripJsonComments(body);
-        if (stripped !== body) {
-          let json = window.DakiyaSnippets.isJsonType(type.value);
-          if (!json) {
-            try {
-              JSON.parse(stripped);
-              json = true;
-            } catch {
-              json = false;
-            }
-          }
-          if (json) body = stripped;
-        }
-      }
-    } else if (d.bodyType === "x-www-form-urlencoded") {
-      const params = new URLSearchParams();
-      for (const f of d.bodyFields) {
-        if (f.enabled !== false && f.type !== "file" && f.key && f.key.trim()) params.append(f.key.trim(), f.value || "");
-      }
-      body = params.toString();
-      if (body && !hasHeader("content-type")) {
-        headers.push({ key: "Content-Type", value: "application/x-www-form-urlencoded" });
-      }
-    } else if (d.bodyType === "form-data") {
-      const form = [];
-      for (const f of d.bodyFields) {
-        if (f.enabled === false || !f.key || !f.key.trim()) continue;
-        if (f.type === "file") {
-          if (!f.src) throw new Error(`Choose a file for the form field "${f.key.trim()}".`);
-          form.push({ key: f.key.trim(), value: "", kind: "file", src: f.src });
-        } else {
-          form.push({ key: f.key.trim(), value: f.value || "", kind: "text", src: "" });
-        }
-      }
-      // Content-Type with the boundary is set when the body is built.
-      return { method: d.method, url: url.toString(), headers, body: null, form };
-    } else if (d.bodyType === "binary") {
-      const f = d.bodyFields.find((r) => r.type === "file");
-      if (!f || !f.src) throw new Error("Choose a file for the binary body.");
-      return { method: d.method, url: url.toString(), headers, body: null, file: f.src };
-    }
-
-    return { method: d.method, url: url.toString(), headers, body };
-  }
-
-  function utf8ToBase64(text) {
-    return btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-  }
-
   // A failure from send_request is an object (kind, hint, causes, what was sent); anything
   // else (for example a missing variable) becomes the same shape.
   function asFailure(err, kind = "Error") {
@@ -6948,7 +6810,7 @@
   // Hosts whose certificate errors are ignored, as Postman's "SSL certificate verification" off,
   // but per host. Kept on this computer only, so a shared request cannot turn checks off.
 
-  const TLS_KEY = "fl.tls.ignoreHosts";
+  const TLS_KEY = "dk.tls.ignoreHosts";
 
   function tlsIgnoredHosts() {
     try {
@@ -7106,8 +6968,8 @@
   // choice is not remembered, so it is off again the next time the app starts.
 
   const SNIP = {
-    open: localStorage.getItem("fl.snip.open") === "1",
-    lang: localStorage.getItem("fl.snip.lang") || "curl",
+    open: localStorage.getItem("dk.snip.open") === "1",
+    lang: localStorage.getItem("dk.snip.lang") || "curl",
     secrets: false,
     mounted: false,
     code: "",
@@ -7154,7 +7016,7 @@
         "aria-label": "Language",
         onchange: (e) => {
           SNIP.lang = e.target.value;
-          localStorage.setItem("fl.snip.lang", SNIP.lang);
+          localStorage.setItem("dk.snip.lang", SNIP.lang);
           renderSnippet();
         },
       },
@@ -7196,7 +7058,7 @@
 
   function setSnippetOpen(open) {
     SNIP.open = open;
-    localStorage.setItem("fl.snip.open", open ? "1" : "0");
+    localStorage.setItem("dk.snip.open", open ? "1" : "0");
     renderSnippet();
   }
 
@@ -7258,7 +7120,7 @@
     revealed: new Set(),
     unseen: 0,
     seq: 0,
-    height: Math.min(Math.max(Number(localStorage.getItem("fl.console.height")) || 260, 120), 800),
+    height: Math.min(Math.max(Number(localStorage.getItem("dk.console.height")) || 260, 120), 800),
   };
 
   function entryFailed(e) {
@@ -7528,7 +7390,7 @@
       const up = () => {
         document.removeEventListener("mousemove", move);
         document.removeEventListener("mouseup", up);
-        localStorage.setItem("fl.console.height", String(Math.round(CON.height)));
+        localStorage.setItem("dk.console.height", String(Math.round(CON.height)));
       };
       document.addEventListener("mousemove", move);
       document.addEventListener("mouseup", up);
@@ -7582,7 +7444,7 @@
   // ---------- Hide or show the left sidebar (Ctrl+B), kept on this computer ----------
 
   function applySidebar() {
-    const hidden = localStorage.getItem("fl.sidebar.hidden") === "1";
+    const hidden = localStorage.getItem("dk.sidebar.hidden") === "1";
     $("app-view").classList.toggle("sidebar-hidden", hidden);
     const btn = $("sidebar-btn");
     btn.setAttribute("aria-pressed", String(!hidden));
@@ -7592,8 +7454,8 @@
   }
 
   function toggleSidebar() {
-    const hidden = localStorage.getItem("fl.sidebar.hidden") === "1";
-    localStorage.setItem("fl.sidebar.hidden", hidden ? "0" : "1");
+    const hidden = localStorage.getItem("dk.sidebar.hidden") === "1";
+    localStorage.setItem("dk.sidebar.hidden", hidden ? "0" : "1");
     closePopover();
     applySidebar();
   }
@@ -7623,19 +7485,19 @@
     const box = $(p.box);
     if (value === null) {
       box.style.removeProperty(p.prop);
-      localStorage.removeItem(`fl.pane.${name}`);
+      localStorage.removeItem(`dk.pane.${name}`);
       return;
     }
     const [min, max] = paneLimit(name);
     const v = Math.round(Math.min(Math.max(value, min), max) * 10) / 10;
     box.style.setProperty(p.prop, `${v}${p.unit}`);
-    if (save) localStorage.setItem(`fl.pane.${name}`, String(v));
+    if (save) localStorage.setItem(`dk.pane.${name}`, String(v));
   }
 
   function initPanes() {
     for (const name of Object.keys(PANES)) {
       const p = PANES[name];
-      const saved = Number(localStorage.getItem(`fl.pane.${name}`));
+      const saved = Number(localStorage.getItem(`dk.pane.${name}`));
       if (saved) $(p.box).style.setProperty(p.prop, `${Math.min(Math.max(saved, p.min), p.max)}${p.unit}`);
       const handle = $(p.handle);
       handle.addEventListener("dblclick", () => setPane(name, null));
@@ -7662,7 +7524,7 @@
           document.body.classList.remove("resizing", `resizing-${axis}`);
           handle.classList.remove("dragging");
           const value = parseFloat(box.style.getPropertyValue(p.prop));
-          if (value) localStorage.setItem(`fl.pane.${name}`, String(value));
+          if (value) localStorage.setItem(`dk.pane.${name}`, String(value));
         };
         document.addEventListener("mousemove", move);
         document.addEventListener("mouseup", up);
@@ -7674,7 +7536,7 @@
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
   function themePref() {
-    const value = localStorage.getItem("fl.theme");
+    const value = localStorage.getItem("dk.theme");
     return ["light", "dark", "system"].includes(value) ? value : "system";
   }
 
@@ -7692,7 +7554,7 @@
   };
 
   function paletteFor(mode) {
-    const id = localStorage.getItem(`fl.palette.${mode}`);
+    const id = localStorage.getItem(`dk.palette.${mode}`);
     // The first palette of each mode (Warm paper) is the default; removed palettes fall back to it.
     return PALETTES[mode].some((p) => p.id === id) ? id : PALETTES[mode][0].id;
   }
@@ -7723,7 +7585,7 @@
                   type: "button",
                   "aria-pressed": String(on),
                   onclick: () => {
-                    localStorage.setItem(`fl.palette.${mode}`, p.id);
+                    localStorage.setItem(`dk.palette.${mode}`, p.id);
                     // Picking a palette of the other mode switches to that mode.
                     if (current !== mode) setTheme(mode);
                     else applyTheme();
@@ -7778,7 +7640,7 @@
   }
 
   function setTheme(pref) {
-    localStorage.setItem("fl.theme", pref);
+    localStorage.setItem("dk.theme", pref);
     applyTheme();
   }
 
@@ -8308,7 +8170,7 @@
   // Signs back in with a remembered session, so a restart or rebuild needs no new sign-in.
   async function resumeSession() {
     // A user was signed in last time: show the app's skeleton at once instead of a blank window while the session is checked.
-    if (localStorage.getItem("fl.lastUser")) {
+    if (localStorage.getItem("dk.lastUser")) {
       setBooting(true);
       showApp();
       renderSidebar();
@@ -8369,7 +8231,7 @@
     S.fb = null;
     S.an = null;
     if (S.page === "feedback" || S.page === "fbticket" || S.page === "analytics") S.page = "request";
-    localStorage.setItem("fl.lastUser", me.username);
+    localStorage.setItem("dk.lastUser", me.username);
     setWindowTitle(me);
     setBooting(true);
     showApp();
@@ -8403,7 +8265,7 @@
   // ---------- Last place (workspace, collection, request), per user on this machine ----------
 
   function lastPlaceKey() {
-    return S.me ? `fl.last.${S.me.username}` : null;
+    return S.me ? `dk.last.${S.me.username}` : null;
   }
 
   function loadLastPlace() {

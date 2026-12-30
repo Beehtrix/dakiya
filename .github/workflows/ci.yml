@@ -23,6 +23,7 @@ jobs:
           node desktop/tests/editing.test.js
           node desktop/tests/snippets.test.js
           node desktop/tests/xml.test.js
+          node desktop/tests/request-utils.test.js
 
   backend-tests:
     name: Backend tests (Django)
