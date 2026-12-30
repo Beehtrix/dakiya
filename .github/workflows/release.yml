@@ -38,9 +38,12 @@ jobs:
 
       - name: Build desktop bundle
         working-directory: desktop/src-tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: cargo tauri build --bundles ${{ matrix.bundles }}
 
-      - name: Package Windows installer and checksums
+      - name: Package Windows installer, updater signature, and checksums
         if: matrix.platform == 'windows-x64'
         shell: bash
         run: |
@@ -53,11 +56,20 @@ jobs:
           fi
           for f in "${files[@]}"; do
             cp "$f" dist/
+            if [ -f "${f}.sig" ]; then
+              cp "${f}.sig" dist/
+            else
+              echo "Missing updater signature for $f"
+              exit 1
+            fi
           done
-          (cd dist && sha256sum * > "SHA256SUMS-windows-x64.txt")
+          (cd dist && sha256sum *.exe > "SHA256SUMS-windows-x64.txt")
 
-      - name: Ad-hoc sign, verify, and package macOS DMG
+      - name: Ad-hoc sign, verify, and package macOS DMG and updater archive
         if: matrix.platform == 'macos'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         shell: bash
         run: |
           set -euo pipefail
@@ -78,6 +90,7 @@ jobs:
             arm64) ARCH="aarch64" ;;
           esac
           DMG_NAME="Dakiya_${VERSION}_${ARCH}.dmg"
+          TAR_NAME="Dakiya_${VERSION}_${ARCH}.app.tar.gz"
 
           STAGE="$(mktemp -d)"
           cp -R "$APP" "$STAGE/"
@@ -86,7 +99,11 @@ jobs:
           hdiutil create -volname "Dakiya" -srcfolder "$STAGE" -ov -format UDZO "dist/${DMG_NAME}"
           rm -rf "$STAGE"
 
-          (cd dist && shasum -a 256 * > "SHA256SUMS-macos.txt")
+          # Create and sign the updater archive AFTER ad-hoc signing so both DMG and OTA updates stay valid.
+          tar -C "$(dirname "$APP")" -czf "dist/${TAR_NAME}" "$(basename "$APP")"
+          cargo tauri signer sign "dist/${TAR_NAME}"
+
+          (cd dist && shasum -a 256 "${DMG_NAME}" "${TAR_NAME}" > "SHA256SUMS-macos.txt")
 
       - uses: actions/upload-artifact@v4
         with:
@@ -103,6 +120,66 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Generate updater manifest (latest.json)
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, json, os, urllib.parse
+
+          tag = os.environ["TAG"]
+          version = tag.lstrip("v")
+          repo = os.environ["REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          platforms = {}
+
+          for exe in sorted(glob.glob("artifacts/*.exe")):
+              sig_path = f"{exe}.sig"
+              if not os.path.exists(sig_path):
+                  raise SystemExit(f"Missing signature: {sig_path}")
+              name = os.path.basename(exe)
+              sig = open(sig_path, "r", encoding="utf-8").read().strip()
+              platforms["windows-x86_64"] = {
+                  "signature": sig,
+                  "url": f"{base_url}/{urllib.parse.quote(name)}",
+              }
+
+          for tar in sorted(glob.glob("artifacts/*.app.tar.gz")):
+              sig_path = f"{tar}.sig"
+              if not os.path.exists(sig_path):
+                  raise SystemExit(f"Missing signature: {sig_path}")
+              name = os.path.basename(tar)
+              sig = open(sig_path, "r", encoding="utf-8").read().strip()
+              if "aarch64" in name or "arm64" in name:
+                  key = "darwin-aarch64"
+              elif "x86_64" in name or "x64" in name:
+                  key = "darwin-x86_64"
+              else:
+                  raise SystemExit(f"Unknown macOS arch for {name}")
+              platforms[key] = {
+                  "signature": sig,
+                  "url": f"{base_url}/{urllib.parse.quote(name)}",
+              }
+
+          if not platforms:
+              raise SystemExit("No signed updater artifacts found!")
+
+          manifest = {
+              "version": version,
+              "notes": f"Dakiya {tag} — see https://github.com/{repo}/releases/tag/{tag} for release notes.",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+
+          with open("artifacts/latest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          print("Generated artifacts/latest.json for:", ", ".join(sorted(platforms)))
+          PY
 
       - name: Publish Release
         uses: softprops/action-gh-release@v2

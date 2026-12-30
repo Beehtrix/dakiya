@@ -93,6 +93,12 @@
     wrap: "M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H8.5M10 10.5L8.5 12l1.5 1.5M2.5 12h3",
     chart: "M2.5 13.25h11M4 13.25v-4M7 13.25v-8M10 13.25v-5.5M13 13.25v-9.5",
     bulb: "M8 1.75a4.25 4.25 0 0 0-2.5 7.7c.5.4.75.9.75 1.55v.25h3.5V11c0-.65.25-1.15.75-1.55A4.25 4.25 0 0 0 8 1.75zM6.25 13.25h3.5M7 14.75h2",
+    palette: "M8 1.75a6.25 6.25 0 1 0 0 12.5c.85 0 1.4-.55 1.4-1.35 0-.38-.14-.72-.36-.98-.2-.24-.32-.54-.32-.87 0-.75.6-1.35 1.35-1.35h1.58A2.6 2.6 0 0 0 14.25 7.1C14.25 4.05 11.45 1.75 8 1.75zM5 7a.75.75 0 1 1 0-1.5A.75.75 0 0 1 5 7zM8 5a.75.75 0 1 1 0-1.5A.75.75 0 0 1 8 5zM11 7a.75.75 0 1 1 0-1.5A.75.75 0 0 1 11 7z",
+    server: "M2.25 3.25h11.5v3.5H2.25zM2.25 9.25h11.5v3.5H2.25zM4.75 5h.01M4.75 11h.01",
+    plug: "M5.5 2.25v3M10.5 2.25v3M3.5 5.25h9v2.5a4.5 4.5 0 0 1-9 0zM8 12.25v2",
+    shield: "M8 1.75L2.75 3.8v4.1c0 3.35 2.25 5.65 5.25 6.6 3-.95 5.25-3.25 5.25-6.6V3.8z",
+    download: "M8 2.25v7.5M5 7l3 3 3-3M2.75 12.75h10.5",
+    info: "M8 1.75a6.25 6.25 0 1 0 0 12.5 6.25 6.25 0 0 0 0-12.5zM8 7v4M8 4.75h.01",
   };
 
   function icon(name, cls = "") {
@@ -6883,41 +6889,7 @@
   }
 
   function openTlsExceptions() {
-    const body = el("div", { class: "dialog-body" });
-    const dlg = showDialog("Certificate exceptions", body);
-    const draw = () => {
-      const hosts = tlsIgnoredHosts();
-      body.replaceChildren(
-        el("p", { class: "muted" }, "Certificate errors are ignored for these hosts on this computer. Add one from a request's TLS error."),
-        hosts.length
-          ? el(
-              "div",
-              { class: "share-list" },
-              hosts.map((h) =>
-                el(
-                  "div",
-                  { class: "share-row" },
-                  el("span", { class: "grow-text mono" }, h),
-                  el(
-                    "button",
-                    {
-                      class: "btn-danger-quiet",
-                      type: "button",
-                      onclick: () => {
-                        setTlsIgnoredHosts(tlsIgnoredHosts().filter((x) => x !== h));
-                        draw();
-                      },
-                    },
-                    "Remove",
-                  ),
-                ),
-              ),
-            )
-          : el("p", {}, "None. Every certificate is checked."),
-        el("div", { class: "dialog-actions" }, el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Close")),
-      );
-    };
-    draw();
+    openSettings("tls");
   }
 
   async function send() {
@@ -8314,63 +8286,7 @@
   };
 
   function openThemePicker() {
-    let dlg = null;
-    const draw = () => {
-      const current = document.documentElement.dataset.theme;
-      const group = (mode, title) =>
-        el(
-          "section",
-          { class: "theme-group" },
-          el("h3", {}, title),
-          el(
-            "div",
-            { class: "theme-grid" },
-            PALETTES[mode].map((p) => {
-              const on = paletteFor(mode) === p.id;
-              return el(
-                "button",
-                {
-                  class: "theme-card" + (on ? " on" : ""),
-                  type: "button",
-                  "aria-pressed": String(on),
-                  onclick: () => {
-                    localStorage.setItem(`dk.palette.${mode}`, p.id);
-                    // Picking a palette of the other mode switches to that mode.
-                    if (current !== mode) setTheme(mode);
-                    else applyTheme();
-                    body.replaceChildren(...draw());
-                  },
-                },
-                // Styles set through the DOM: the app's CSP refuses inline style attributes.
-                paint(
-                  el(
-                    "span",
-                    { class: "theme-swatch" },
-                    paint(el("span"), { background: p.sw[1] }),
-                    el(
-                      "span",
-                      {},
-                      paint(el("i"), { background: p.sw[2], width: "80%" }),
-                      paint(el("i"), { background: p.sw[2], opacity: "0.45", width: "60%" }),
-                      paint(el("i"), { background: p.sw[3], width: "40%" }),
-                    ),
-                  ),
-                  { background: p.sw[0] },
-                ),
-                el("span", { class: "theme-name" }, on ? "✓ " : "", p.name),
-              );
-            }),
-          ),
-        );
-      return [
-        group("light", "Light mode"),
-        group("dark", "Dark mode"),
-        el("p", { class: "muted" }, "The sun and moon button switches between your light and dark choice. Kept on this computer."),
-      ];
-    };
-    const body = el("div", { class: "dialog-body" }, ...draw());
-    dlg = showDialog("Colour themes", body);
-    return dlg;
+    openSettings("appearance");
   }
 
   function applyTheme() {
@@ -8386,6 +8302,9 @@
       button.replaceChildren(icon(dark ? "sun" : "moon"));
       button.title = dark ? "Switch to light mode" : "Switch to dark mode";
     }
+    if (SETTINGS_MODAL && SETTINGS_MODAL.section === "appearance") {
+      renderSettingsContent();
+    }
   }
 
   function setTheme(pref) {
@@ -8397,10 +8316,515 @@
     setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   }
 
-  function openMcpDialog() {
-    const body = el("div", { class: "dialog-body mcp-body" });
-    const dlg = showDialog("MCP server", body);
-    const state = {
+  // ---------- Central Settings modal ----------
+
+  const SETTINGS_SECTIONS = [
+    { id: "appearance", label: "Appearance", icon: "palette" },
+    { id: "servers", label: "Servers", icon: "server" },
+    { id: "mcp", label: "MCP server", icon: "plug" },
+    { id: "tls", label: "Certificates", icon: "shield" },
+    { id: "updates", label: "Updates", icon: "download" },
+    { id: "about", label: "About", icon: "info" },
+  ];
+  const DEFAULT_RELEASES_URL = "https://github.com/aria-dev/dakiya/releases/latest";
+  const GITHUB_REPO_URL = "https://github.com/aria-dev/dakiya";
+  let SETTINGS_MODAL = null;
+
+  function formatVersion(v) {
+    const s = String(v || "").trim();
+    if (!s) return "";
+    return s.startsWith("v") ? s : `v${s}`;
+  }
+
+  function formatCheckedTime(date) {
+    if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  async function openExternalUrl(url) {
+    try {
+      await invoke("open_external_url", { url });
+    } catch (err) {
+      toast(errText(err), "error");
+    }
+  }
+
+  function makeBrandMark(cls = "workspace-icon big brand-mark") {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 512 512");
+    svg.setAttribute("width", "100%");
+    svg.setAttribute("height", "100%");
+    const rect = document.createElementNS(NS, "rect");
+    rect.setAttribute("width", "512");
+    rect.setAttribute("height", "512");
+    rect.setAttribute("rx", "112");
+    rect.setAttribute("fill", "#241e19");
+    svg.append(rect);
+    const polys = [
+      ["96,232 412,118 196,276", "#f0a854"],
+      ["254,318 412,118 314,398", "#c96b20"],
+      ["196,276 412,118 226,296 206,372", "#f7efe3"],
+      ["226,296 412,118 254,318", "#8a4212"],
+      ["206,372 226,296 254,318", "#5c2a09"],
+    ];
+    for (const [points, fill] of polys) {
+      const p = document.createElementNS(NS, "polygon");
+      p.setAttribute("points", points);
+      p.setAttribute("fill", fill);
+      svg.append(p);
+    }
+    return el("div", { class: cls, "aria-hidden": "true" }, svg);
+  }
+
+  function settingsPaneHead(title, desc) {
+    return el(
+      "div",
+      { class: "settings-pane-head" },
+      el("h2", {}, title),
+      desc ? el("p", { class: "muted" }, desc) : null,
+    );
+  }
+
+  function makeSettingsToggle({ title, desc, checked, disabled, onChange }) {
+    const input = el("input", {
+      class: "mcp-switch",
+      type: "checkbox",
+      checked: !!checked,
+      disabled: !!disabled,
+      onchange: () => onChange(input.checked),
+    });
+    return el(
+      "label",
+      { class: "mcp-toggle" + (disabled ? " disabled" : "") },
+      el(
+        "span",
+        { class: "mcp-toggle-text" },
+        el("span", { class: "mcp-toggle-title" }, title),
+        desc ? el("span", { class: "mcp-toggle-desc" }, desc) : null,
+      ),
+      input,
+    );
+  }
+
+  function closeSettingsModal() {
+    if (SETTINGS_MODAL && SETTINGS_MODAL.dlg) {
+      const dlg = SETTINGS_MODAL.dlg;
+      SETTINGS_MODAL = null;
+      dlg.close();
+    } else {
+      SETTINGS_MODAL = null;
+    }
+  }
+
+  function openSettings(section = "appearance") {
+    closePopover();
+    const valid = SETTINGS_SECTIONS.some((s) => s.id === section) ? section : "appearance";
+    if (SETTINGS_MODAL) {
+      if (SETTINGS_MODAL.section !== valid) {
+        SETTINGS_MODAL.section = valid;
+        SETTINGS_MODAL.content.scrollTop = 0;
+        renderSettingsNav();
+        renderSettingsContent();
+        activateSettingsSection(valid);
+      } else {
+        activateSettingsSection(valid);
+      }
+      return SETTINGS_MODAL.dlg;
+    }
+
+    const nav = el("nav", { class: "settings-nav", "aria-label": "Settings categories" });
+    const content = el("div", { class: "settings-content" });
+    let dlg = null;
+    const closeBtn = el(
+      "button",
+      {
+        class: "icon-btn settings-close-btn",
+        type: "button",
+        title: "Close",
+        "aria-label": "Close settings",
+        onclick: () => dlg && dlg.close(),
+      },
+      "×",
+    );
+    const shell = el("div", { class: "dialog-body settings-shell" }, nav, content, closeBtn);
+    dlg = showDialog("Settings", shell, () => {
+      SETTINGS_MODAL = null;
+    });
+    dlg.node.classList.add("settings-modal");
+
+    SETTINGS_MODAL = {
+      dlg,
+      nav,
+      content,
+      section: valid,
+      mcp: createMcpSettingsState(),
+    };
+
+    renderSettingsNav();
+    renderSettingsContent();
+    activateSettingsSection(valid);
+    return dlg;
+  }
+
+  function activateSettingsSection(section) {
+    if (!SETTINGS_MODAL) return;
+    if (section === "servers") {
+      run(() => loadServers({ render: true }));
+    } else if (section === "mcp") {
+      run(() => loadMcpSettings(SETTINGS_MODAL.mcp));
+    } else if (section === "updates") {
+      run(loadUpdaterStatus);
+    } else if (section === "about") {
+      if (!SRV.data) run(() => loadServers({ render: true }));
+      if (!UPD.status) run(loadUpdaterStatus);
+    }
+  }
+
+  function renderSettingsNav() {
+    if (!SETTINGS_MODAL) return;
+    const active = SETTINGS_MODAL.section;
+    SETTINGS_MODAL.nav.replaceChildren(
+      el("div", { class: "settings-nav-title" }, "Settings"),
+      ...SETTINGS_SECTIONS.map((s) =>
+        el(
+          "button",
+          {
+            class: "settings-nav-item" + (s.id === active ? " active" : ""),
+            type: "button",
+            "aria-current": s.id === active ? "page" : null,
+            onclick: () => {
+              if (!SETTINGS_MODAL || SETTINGS_MODAL.section === s.id) return;
+              SETTINGS_MODAL.section = s.id;
+              SETTINGS_MODAL.content.scrollTop = 0;
+              renderSettingsNav();
+              renderSettingsContent();
+              activateSettingsSection(s.id);
+            },
+          },
+          icon(s.icon),
+          el("span", {}, s.label),
+        ),
+      ),
+    );
+  }
+
+  function renderSettingsContent() {
+    if (!SETTINGS_MODAL) return;
+    const container = SETTINGS_MODAL.content;
+    const scrollTop = container.scrollTop;
+    const section = SETTINGS_MODAL.section;
+    if (section === "appearance") renderAppearancePane(container);
+    else if (section === "servers") renderServersView(container, { inModal: true });
+    else if (section === "mcp") renderMcpPane(container, SETTINGS_MODAL.mcp);
+    else if (section === "tls") renderTlsPane(container);
+    else if (section === "updates") renderUpdatesPane(container);
+    else if (section === "about") renderAboutPane(container);
+    container.scrollTop = scrollTop;
+  }
+
+  function renderAppearancePane(container) {
+    const pref = themePref();
+    const current = document.documentElement.dataset.theme;
+    const modeOptions = [
+      { id: "light", label: "Light" },
+      { id: "dark", label: "Dark" },
+      { id: "system", label: "System" },
+    ];
+    const paletteGroup = (mode, title) =>
+      el(
+        "section",
+        { class: "theme-group" },
+        el("h3", {}, title),
+        el(
+          "div",
+          { class: "theme-grid" },
+          PALETTES[mode].map((p) => {
+            const on = paletteFor(mode) === p.id;
+            return el(
+              "button",
+              {
+                class: "theme-card" + (on ? " on" : ""),
+                type: "button",
+                "aria-pressed": String(on),
+                onclick: () => {
+                  localStorage.setItem(`dk.palette.${mode}`, p.id);
+                  if (current !== mode) setTheme(mode);
+                  else applyTheme();
+                },
+              },
+              paint(
+                el(
+                  "span",
+                  { class: "theme-swatch" },
+                  paint(el("span"), { background: p.sw[1] }),
+                  el(
+                    "span",
+                    {},
+                    paint(el("i"), { background: p.sw[2], width: "80%" }),
+                    paint(el("i"), { background: p.sw[2], opacity: "0.45", width: "60%" }),
+                    paint(el("i"), { background: p.sw[3], width: "40%" }),
+                  ),
+                ),
+                { background: p.sw[0] },
+              ),
+              el("span", { class: "theme-name" }, on ? "✓ " : "", p.name),
+            );
+          }),
+        ),
+      );
+
+    container.replaceChildren(
+      settingsPaneHead("Appearance", "Choose your theme mode and colour palette. Saved on this computer."),
+      el(
+        "div",
+        { class: "settings-section" },
+        el("h3", {}, "Theme mode"),
+        el(
+          "div",
+          { class: "settings-mode-row", role: "group", "aria-label": "Theme mode" },
+          modeOptions.map((m) =>
+            el(
+              "button",
+              {
+                class: "settings-mode-btn" + (pref === m.id ? " active" : ""),
+                type: "button",
+                "aria-pressed": String(pref === m.id),
+                onclick: () => setTheme(m.id),
+              },
+              m.label,
+            ),
+          ),
+        ),
+        el("p", { class: "muted" }, "System follows your operating system appearance automatically."),
+      ),
+      el(
+        "div",
+        { class: "settings-section" },
+        el("h3", {}, "Colour themes"),
+        paletteGroup("light", "Light mode"),
+        paletteGroup("dark", "Dark mode"),
+        el("p", { class: "muted" }, "The sun and moon button in the titlebar switches between your light and dark choice."),
+      ),
+    );
+  }
+
+  function renderTlsPane(container) {
+    const hosts = tlsIgnoredHosts();
+    container.replaceChildren(
+      settingsPaneHead(
+        "Certificates",
+        "Certificate errors are ignored for these hosts on this computer. Add an exception from a request's TLS error.",
+      ),
+      el(
+        "div",
+        { class: "settings-section" },
+        hosts.length
+          ? el(
+              "div",
+              { class: "share-list" },
+              hosts.map((h) =>
+                el(
+                  "div",
+                  { class: "share-row" },
+                  el("span", { class: "grow-text mono" }, h),
+                  el(
+                    "button",
+                    {
+                      class: "btn-danger-quiet btn-small",
+                      type: "button",
+                      onclick: () => {
+                        setTlsIgnoredHosts(tlsIgnoredHosts().filter((x) => x !== h));
+                        renderSettingsContent();
+                      },
+                    },
+                    "Remove",
+                  ),
+                ),
+              ),
+            )
+          : el("p", { class: "muted" }, "None. Every certificate is checked."),
+      ),
+    );
+  }
+
+  function renderUpdatesPane(container) {
+    const st = UPD.status;
+    const rawVer = (st && st.currentVersion) || appVersion || "";
+    const verLabel = formatVersion(rawVer) || "Unknown";
+
+    let badge = null;
+    if (st) {
+      if (st.debugBuild) badge = el("span", { class: "server-badge warn" }, "Dev build");
+      else if (st.configured) badge = el("span", { class: "server-badge ok" }, "Auto-update ready");
+      else badge = el("span", { class: "server-badge" }, "Manual only");
+    }
+
+    let statusText = "Ready to check for updates.";
+    let statusClass = "settings-update-status";
+    if (UPD.phase === "checking") {
+      statusText = "Checking for updates…";
+    } else if (UPD.phase === "up_to_date") {
+      statusText = "You're up to date.";
+      statusClass += " ok";
+    } else if (UPD.phase === "available" && UPD.info) {
+      statusText = `Dakiya ${UPD.info.version} is available!`;
+      statusClass += " avail";
+    } else if (UPD.phase === "installing") {
+      statusText = "Downloading and installing update…";
+    } else if (UPD.phase === "error") {
+      statusText = UPD.error || "Could not check for updates.";
+      statusClass += " err";
+    } else if (st && st.debugBuild) {
+      statusText = "Development builds do not auto-update.";
+    } else if (st && !st.configured) {
+      statusText = "In-app auto-update is not configured for this build. Download releases manually from GitHub.";
+    }
+
+    const checkedLabel = UPD.checkedAt ? `Last checked at ${formatCheckedTime(UPD.checkedAt)}` : "";
+    const busy = UPD.phase === "checking" || UPD.phase === "installing";
+    const releasesUrl = (st && st.releasesUrl) || DEFAULT_RELEASES_URL;
+
+    container.replaceChildren(
+      settingsPaneHead("Updates", "Keep Dakiya up to date with signed releases or download the latest installer manually."),
+      el(
+        "div",
+        { class: "settings-update-card" },
+        el(
+          "div",
+          { class: "settings-update-top" },
+          el(
+            "div",
+            { class: "settings-update-version" },
+            el("span", { class: "settings-update-name" }, "Dakiya ", el("span", { class: "mono" }, verLabel)),
+            badge,
+          ),
+          checkedLabel ? el("span", { class: "settings-update-checked" }, checkedLabel) : null,
+        ),
+        el("div", { class: statusClass, role: "status", "aria-live": "polite" }, statusText),
+        UPD.phase === "available" && UPD.info && UPD.info.notes
+          ? el("pre", { class: "settings-notes" }, UPD.info.notes)
+          : null,
+        el(
+          "div",
+          { class: "settings-update-actions" },
+          UPD.phase === "available" && UPD.info
+            ? el(
+                "button",
+                {
+                  class: "btn-primary",
+                  type: "button",
+                  disabled: busy,
+                  onclick: () => run(installUpdate),
+                },
+                "Update and restart",
+              )
+            : null,
+          el(
+            "button",
+            {
+              class: UPD.phase === "available" && UPD.info ? "btn-secondary" : "btn-primary",
+              type: "button",
+              disabled: busy,
+              onclick: () => run(() => checkForUpdates(true)),
+            },
+            UPD.phase === "checking" ? "Checking…" : "Check for updates",
+          ),
+          el(
+            "button",
+            {
+              class: "btn-secondary",
+              type: "button",
+              onclick: () => run(() => openExternalUrl(releasesUrl)),
+            },
+            "Download latest release…",
+          ),
+        ),
+      ),
+      el(
+        "div",
+        { class: "settings-section" },
+        makeSettingsToggle({
+          title: "Automatically check for updates on startup",
+          desc: "Checks quietly in the background when you open Dakiya.",
+          checked: isAutoUpdateCheckEnabled(),
+          disabled: false,
+          onChange: (on) => {
+            setAutoUpdateCheckEnabled(on);
+          },
+        }),
+      ),
+    );
+  }
+
+  function renderAboutPane(container) {
+    const rawVer = (UPD.status && UPD.status.currentVersion) || appVersion || "";
+    const verLabel = formatVersion(rawVer) || "—";
+    const modeLabel = !S.me ? "Signed out" : isLocal() ? "Local" : "Team";
+    const active = SRV.data && SRV.data.active;
+    const serverName = active ? serverLabelOf(active) : "Built-in default";
+    const serverUrl = active && active.api_url ? active.api_url : "";
+
+    const metaRow = (label, valueNode) =>
+      el(
+        "div",
+        { class: "settings-about-row" },
+        el("span", { class: "settings-about-label" }, label),
+        el("div", { class: "settings-about-val" }, valueNode),
+      );
+
+    container.replaceChildren(
+      settingsPaneHead("About", "API client for individuals and teams."),
+      el(
+        "div",
+        { class: "settings-about-head" },
+        makeBrandMark("workspace-icon big brand-mark"),
+        el(
+          "div",
+          { class: "settings-about-title" },
+          el("strong", {}, "Dakiya"),
+          el("span", { class: "muted mono" }, verLabel),
+        ),
+      ),
+      el(
+        "div",
+        { class: "settings-about-meta" },
+        metaRow("Mode", modeLabel),
+        metaRow(
+          "Active server",
+          el(
+            "div",
+            { class: "settings-about-server" },
+            el("span", {}, serverName),
+            serverUrl ? el("span", { class: "muted mono" }, serverUrl) : null,
+          ),
+        ),
+        metaRow(
+          "Local data",
+          "Stored in your OS application data directory (servers, preferences, local workspaces, and cached session).",
+        ),
+        metaRow("License", "MIT License"),
+      ),
+      el(
+        "div",
+        { class: "settings-update-actions" },
+        el(
+          "button",
+          {
+            class: "btn-secondary",
+            type: "button",
+            onclick: () => run(() => openExternalUrl(GITHUB_REPO_URL)),
+          },
+          "View on GitHub",
+        ),
+      ),
+    );
+  }
+
+  // ---------- MCP settings renderer ----------
+
+  function createMcpSettingsState() {
+    return {
       status: null,
       loading: true,
       busy: false,
@@ -8408,28 +8832,55 @@
       portDraft: "47891",
       showToken: false,
     };
+  }
 
-    const mcpUrl = (st) => (st && st.url) || `http://127.0.0.1:${(st && st.port) || 47891}/mcp`;
+  const mcpUrlOf = (st) => (st && st.url) || `http://127.0.0.1:${(st && st.port) || 47891}/mcp`;
 
-    const buildSnippet = (st, masked) => {
-      const token = (st && st.token) || "";
-      const tokenVal = token ? (masked ? "••••••••••••" : token) : "<YOUR_TOKEN>";
-      return JSON.stringify(
-        {
-          mcpServers: {
-            dakiya: {
-              url: mcpUrl(st),
-              headers: {
-                Authorization: `Bearer ${tokenVal}`,
-              },
+  const buildMcpSnippet = (st, masked) => {
+    const token = (st && st.token) || "";
+    const tokenVal = token ? (masked ? "••••••••••••" : token) : "<YOUR_TOKEN>";
+    return JSON.stringify(
+      {
+        mcpServers: {
+          dakiya: {
+            url: mcpUrlOf(st),
+            headers: {
+              Authorization: `Bearer ${tokenVal}`,
             },
           },
         },
-        null,
-        2,
-      );
-    };
+      },
+      null,
+      2,
+    );
+  };
 
+  function redrawMcpIfOpen(state) {
+    if (SETTINGS_MODAL && SETTINGS_MODAL.section === "mcp" && SETTINGS_MODAL.mcp === state) {
+      renderSettingsContent();
+    }
+  }
+
+  async function loadMcpSettings(state) {
+    state.loading = true;
+    state.error = null;
+    redrawMcpIfOpen(state);
+    try {
+      const next = await invoke("mcp_status");
+      state.status = next;
+      applyMcpStatus(next);
+      state.portDraft = String(next.port || 47891);
+      state.error = next.error || null;
+    } catch (err) {
+      state.status = null;
+      state.error = errText(err);
+    } finally {
+      state.loading = false;
+      redrawMcpIfOpen(state);
+    }
+  }
+
+  function renderMcpPane(container, state) {
     const parsedPort = () => {
       const raw = String(state.portDraft || "").trim();
       if (!/^\d+$/.test(raw)) return null;
@@ -8449,12 +8900,12 @@
       const port = overrides.port !== undefined ? overrides.port : st.port ?? 47891;
       if (overrides.port !== undefined && portFromInput === null) {
         state.error = "Port must be a number between 1024 and 65535.";
-        draw();
+        redrawMcpIfOpen(state);
         return;
       }
       state.busy = true;
       state.error = null;
-      draw();
+      redrawMcpIfOpen(state);
       try {
         const next = await invoke("mcp_update_config", {
           enabled: overrides.enabled !== undefined ? overrides.enabled : !!st.enabled,
@@ -8470,7 +8921,7 @@
         state.error = errText(err);
       } finally {
         state.busy = false;
-        draw();
+        redrawMcpIfOpen(state);
       }
     };
 
@@ -8483,7 +8934,7 @@
       if (!ok) return;
       state.busy = true;
       state.error = null;
-      draw();
+      redrawMcpIfOpen(state);
       try {
         const next = await invoke("mcp_rotate_token");
         state.status = next;
@@ -8495,98 +8946,78 @@
         state.error = errText(err);
       } finally {
         state.busy = false;
-        draw();
+        redrawMcpIfOpen(state);
       }
     };
 
-    const makeToggle = ({ title, desc, checked, disabled, onChange }) => {
-      const input = el("input", {
-        class: "mcp-switch",
-        type: "checkbox",
-        checked: !!checked,
-        disabled: !!disabled,
-        onchange: () => onChange(input.checked),
-      });
-      return el(
-        "label",
-        { class: "mcp-toggle" + (disabled ? " disabled" : "") },
-        el(
-          "span",
-          { class: "mcp-toggle-text" },
-          el("span", { class: "mcp-toggle-title" }, title),
-          desc ? el("span", { class: "mcp-toggle-desc" }, desc) : null,
-        ),
-        input,
-      );
-    };
+    const head = settingsPaneHead(
+      "MCP server",
+      "Expose Dakiya over localhost (127.0.0.1) so AI clients can inspect, edit, or run requests.",
+    );
 
-    const draw = () => {
-      if (state.loading) {
-        body.replaceChildren(
-          el("p", { class: "muted" }, "Loading MCP server status…"),
-          el(
-            "div",
-            { class: "dialog-actions" },
-            el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Close"),
-          ),
-        );
-        return;
-      }
+    if (state.loading) {
+      container.replaceChildren(head, el("p", { class: "muted" }, "Loading MCP server status…"));
+      return;
+    }
 
-      const st = state.status;
-      const running = !!(st && st.running);
-      const url = mcpUrl(st);
-      const token = (st && st.token) || "";
-      const hasToken = !!token;
-      const portValid = parsedPort();
-      const portDirty = !!st && String(st.port) !== String(state.portDraft).trim();
-      const errorText = state.error || (st && st.error) || null;
-      const disabled = state.busy || !st;
+    const st = state.status;
+    const running = !!(st && st.running);
+    const url = mcpUrlOf(st);
+    const token = (st && st.token) || "";
+    const hasToken = !!token;
+    const portValid = parsedPort();
+    const portDirty = !!st && String(st.port) !== String(state.portDraft).trim();
+    const errorMsg = state.error || (st && st.error) || null;
+    const disabled = state.busy || !st;
 
-      const portInput = el("input", {
-        class: "kv-input mcp-port-input" + (portValid === null ? " invalid" : ""),
-        type: "number",
-        min: "1024",
-        max: "65535",
-        step: "1",
-        value: state.portDraft,
-        disabled,
-        "aria-label": "MCP server port",
-        oninput: (e) => {
-          state.portDraft = e.target.value;
+    const portInput = el("input", {
+      class: "kv-input mcp-port-input" + (portValid === null ? " invalid" : ""),
+      type: "number",
+      min: "1024",
+      max: "65535",
+      step: "1",
+      value: state.portDraft,
+      disabled,
+      "aria-label": "MCP server port",
+      oninput: (e) => {
+        state.portDraft = e.target.value;
+        const valid = parsedPort();
+        portInput.classList.toggle("invalid", valid === null);
+        savePortBtn.disabled = disabled || valid === null || String(st.port) === String(state.portDraft).trim();
+      },
+      onkeydown: (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
           const valid = parsedPort();
-          portInput.classList.toggle("invalid", valid === null);
-          savePortBtn.disabled = disabled || valid === null || String(st.port) === String(state.portDraft).trim();
-        },
-        onkeydown: (e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            const valid = parsedPort();
-            if (valid !== null && !disabled) run(() => saveConfig({ port: valid }));
-          }
-        },
-      });
-      const savePortBtn = el(
-        "button",
-        {
-          class: "btn-secondary btn-small",
-          type: "button",
-          disabled: disabled || portValid === null || !portDirty,
-          onclick: () => run(() => saveConfig({ port: parsedPort() })),
-        },
-        "Save",
-      );
+          if (valid !== null && !disabled) run(() => saveConfig({ port: valid }));
+        }
+      },
+    });
+    const savePortBtn = el(
+      "button",
+      {
+        class: "btn-secondary btn-small",
+        type: "button",
+        disabled: disabled || portValid === null || !portDirty,
+        onclick: () => run(() => saveConfig({ port: parsedPort() })),
+      },
+      "Save",
+    );
 
-      const tokenInput = el("input", {
-        class: "kv-input mcp-token-input",
-        type: state.showToken ? "text" : "password",
-        readonly: true,
-        value: token,
-        placeholder: hasToken ? "" : "Generated when server is enabled",
-        "aria-label": "Bearer token",
-      });
+    const tokenInput = el("input", {
+      class: "kv-input mcp-token-input",
+      type: state.showToken ? "text" : "password",
+      readonly: true,
+      value: token,
+      placeholder: hasToken ? "" : "Generated when server is enabled",
+      "aria-label": "Bearer token",
+    });
 
-      body.replaceChildren(
+    container.replaceChildren(
+      head,
+      el(
+        "div",
+        { class: "mcp-body" },
         el(
           "div",
           { class: "mcp-status-card" },
@@ -8607,12 +9038,12 @@
             "Copy",
           ),
         ),
-        errorText ? el("div", { class: "mcp-error", role: "alert" }, errorText) : null,
+        errorMsg ? el("div", { class: "mcp-error", role: "alert" }, errorMsg) : null,
         st
           ? el(
               "div",
               { class: "mcp-section" },
-              makeToggle({
+              makeSettingsToggle({
                 title: "Enable local MCP server",
                 desc: "Serves Streamable HTTP on 127.0.0.1 only for local AI clients.",
                 checked: !!st.enabled,
@@ -8646,7 +9077,7 @@
                     disabled: !hasToken,
                     onclick: () => {
                       state.showToken = !state.showToken;
-                      draw();
+                      redrawMcpIfOpen(state);
                     },
                   },
                   state.showToken ? "Hide" : "Show",
@@ -8679,14 +9110,14 @@
               "div",
               { class: "mcp-section" },
               el("div", { class: "mcp-section-head" }, el("h3", {}, "Permissions")),
-              makeToggle({
+              makeSettingsToggle({
                 title: "Allow creating, editing, and deleting items",
                 desc: "Lets MCP clients modify collections, folders, requests, and environments.",
                 checked: !!st.allow_write,
                 disabled,
                 onChange: (allowWrite) => run(() => saveConfig({ allowWrite })),
               }),
-              makeToggle({
+              makeSettingsToggle({
                 title: "Allow sending live HTTP requests",
                 desc: "Lets MCP clients execute requests from your workspaces.",
                 checked: !!st.allow_send,
@@ -8713,55 +9144,36 @@
                     {
                       class: "btn-secondary btn-small",
                       type: "button",
-                      onclick: () => run(() => copyWithToast(buildSnippet(st, false), "Client configuration")),
+                      onclick: () => run(() => copyWithToast(buildMcpSnippet(st, false), "Client configuration")),
                     },
                     "Copy",
                   ),
                 ),
               ),
-              el("pre", { class: "mcp-snippet" }, buildSnippet(st, !state.showToken)),
+              el("pre", { class: "mcp-snippet" }, buildMcpSnippet(st, !state.showToken)),
             )
           : null,
-        el(
-          "div",
-          { class: "dialog-actions" },
-          !st
-            ? el(
+        !st
+          ? el(
+              "div",
+              { class: "dialog-actions" },
+              el(
                 "button",
                 {
                   class: "btn-secondary",
                   type: "button",
-                  onclick: () => run(load),
+                  onclick: () => run(() => loadMcpSettings(state)),
                 },
                 "Retry",
-              )
-            : null,
-          el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Close"),
-        ),
-      );
-    };
+              ),
+            )
+          : null,
+      ),
+    );
+  }
 
-    const load = async () => {
-      state.loading = true;
-      state.error = null;
-      draw();
-      try {
-        const next = await invoke("mcp_status");
-        state.status = next;
-        applyMcpStatus(next);
-        state.portDraft = String(next.port || 47891);
-        state.error = next.error || null;
-      } catch (err) {
-        state.status = null;
-        state.error = errText(err);
-      } finally {
-        state.loading = false;
-        draw();
-      }
-    };
-
-    draw();
-    run(load);
+  function openMcpDialog() {
+    openSettings("mcp");
   }
 
   function openAppMenu() {
@@ -8774,24 +9186,32 @@
       rect.left,
       rect.bottom + 4,
       [
+        { label: "Settings…", hint: fmtShortcut("Ctrl+,"), action: () => openSettings("appearance") },
+        "-",
         { label: "New…", hint: fmtShortcut("Ctrl+N"), disabled: !signedIn || !S.workspace, action: openNewDialog },
         { label: "Environments and variables", disabled: !signedIn || !S.workspace, action: openEnvironmentsPage },
         isLocal() ? null : { label: "Share workspace…", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: () => openShare("workspace") },
         { label: "Workspace settings", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: openWorkspaceSettings },
         { label: "All workspaces", disabled: !signedIn, action: openAllWorkspaces },
         { label: "Console", hint: fmtShortcut("Ctrl+Alt+C"), disabled: !signedIn, action: () => toggleConsole() },
-        { label: "Servers…", action: openServersPage },
-        { label: "Certificate exceptions…", action: openTlsExceptions },
-        { label: "MCP server…", action: openMcpDialog },
+        { label: "Servers…", action: () => openSettings("servers") },
+        { label: "Certificate exceptions…", action: () => openSettings("tls") },
+        { label: "MCP server…", action: () => openSettings("mcp") },
         signedIn && S.me.is_admin ? { label: "Users and roles", action: openAdminPage } : null,
         signedIn && S.me.is_admin ? { label: "Analytics", action: openAnalytics } : null,
-        { label: "Check for updates…", action: () => checkForUpdates(true) },
+        {
+          label: "Check for updates…",
+          action: () => {
+            openSettings("updates");
+            run(() => checkForUpdates(true));
+          },
+        },
         { label: appVersion ? `Dakiya ${appVersion}` : "Dakiya", disabled: true },
         "-",
         { label: "Light theme", checked: pref === "light", action: () => setTheme("light") },
         { label: "Dark theme", checked: pref === "dark", action: () => setTheme("dark") },
         { label: "Use system theme", checked: pref === "system", action: () => setTheme("system") },
-        { label: "Colour themes…", action: openThemePicker },
+        { label: "Colour themes…", action: () => openSettings("appearance") },
         "-",
         { label: isLocal() ? "Exit local mode" : "Sign out", disabled: !signedIn, action: signOut },
         { label: "Exit", hint: fmtShortcut("Alt+F4"), action: closeWindow },
@@ -9011,8 +9431,9 @@
         ),
       ),
       el("div", { class: "menu-sep" }),
+      item("Settings…", () => openSettings("appearance"), { hint: fmtShortcut("Ctrl+,") }),
       item("Switch account…", switchAccount),
-      item("Switch server…", openServersPage),
+      item("Switch server…", () => openSettings("servers")),
       me.is_local ? null : item("Change password…", openChangePassword),
       me.is_admin ? item("Users and roles", openAdminPage) : null,
       me.is_admin ? item("Analytics", openAnalytics) : null,
@@ -9244,7 +9665,11 @@
   }
 
   function renderCurrentServersView() {
-    if (isStandaloneServersOpen()) {
+    if (SETTINGS_MODAL && SETTINGS_MODAL.section === "servers") {
+      renderSettingsContent();
+    } else if (SETTINGS_MODAL && SETTINGS_MODAL.section === "about") {
+      renderSettingsContent();
+    } else if (isStandaloneServersOpen()) {
       renderServersView($("servers-view"), { standalone: true });
     } else if (S.page === "servers") {
       renderServersTab();
@@ -9274,23 +9699,7 @@
   }
 
   async function openServersPage() {
-    if (S.me) {
-      if (S.page === "request" && !(await leaveDraft())) return;
-      ensurePageTab(SERVERS_TAB);
-      S.page = "servers";
-      SRV.mode = "tab";
-      $("servers-view").classList.add("hidden");
-      renderAll();
-      await loadServers();
-    } else {
-      SRV.mode = "login";
-      closePopover();
-      $("login-view").classList.add("hidden");
-      $("app-view").classList.add("hidden");
-      $("servers-view").classList.remove("hidden");
-      renderServersView($("servers-view"), { standalone: true });
-      await loadServers();
-    }
+    openSettings("servers");
   }
 
   function closeStandaloneServers() {
@@ -9315,6 +9724,7 @@
     SRV.formError = null;
     SRV.testResult = null;
     SRV.busy = false;
+    closeSettingsModal();
     closeDraft();
     $("servers-view").classList.add("hidden");
     showLogin();
@@ -9408,7 +9818,12 @@
     SRV.formError = null;
     SRV.testResult = null;
     renderCurrentServersView();
-    const scope = isStandaloneServersOpen() ? $("servers-view") : $("servers-page");
+    const scope =
+      SETTINGS_MODAL && SETTINGS_MODAL.section === "servers"
+        ? SETTINGS_MODAL.content
+        : isStandaloneServersOpen()
+          ? $("servers-view")
+          : $("servers-page");
     const nameInput = scope && scope.querySelector(".server-form-name");
     if (nameInput) {
       nameInput.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -9541,32 +9956,32 @@
     return out;
   }
 
-  function renderServersView(container, { standalone }) {
+  function renderServersView(container, { standalone = false, inModal = false } = {}) {
     const data = SRV.data;
-    const closeBtn = standalone
-      ? el("button", { class: "btn-secondary btn-small", type: "button", onclick: closeStandaloneServers }, "← Back to sign in")
+    const head = inModal
+      ? settingsPaneHead("Servers", "Connect Dakiya to a live, self-hosted, or local backend server.")
       : el(
-          "button",
-          {
-            class: "btn-secondary btn-small",
-            type: "button",
-            title: `Close this tab (${fmtShortcut("Ctrl+W")})`,
-            onclick: () => run(() => closeTab(SERVERS_TAB)),
-          },
-          "Close",
+          "div",
+          { class: "servers-head" },
+          el(
+            "div",
+            { class: "servers-head-text" },
+            el("h2", {}, "Servers"),
+            el("p", { class: "muted" }, "Connect Dakiya to a live, self-hosted, or local backend server."),
+          ),
+          standalone
+            ? el("button", { class: "btn-secondary btn-small", type: "button", onclick: closeStandaloneServers }, "← Back to sign in")
+            : el(
+                "button",
+                {
+                  class: "btn-secondary btn-small",
+                  type: "button",
+                  title: `Close this tab (${fmtShortcut("Ctrl+W")})`,
+                  onclick: () => run(() => closeTab(SERVERS_TAB)),
+                },
+                "Close",
+              ),
         );
-
-    const head = el(
-      "div",
-      { class: "servers-head" },
-      el(
-        "div",
-        { class: "servers-head-text" },
-        el("h2", {}, "Servers"),
-        el("p", { class: "muted" }, "Connect Dakiya to a live, self-hosted, or local backend server."),
-      ),
-      closeBtn,
-    );
 
     const bodyNodes = [];
 
@@ -9971,7 +10386,9 @@
 
     bodyNodes.push(formCard);
 
-    if (standalone) {
+    if (inModal) {
+      container.replaceChildren(head, el("div", { class: "servers-shell in-modal" }, bodyNodes));
+    } else if (standalone) {
       const own = container.scrollTop;
       container.replaceChildren(el("div", { class: "servers-shell" }, head, ...bodyNodes));
       container.scrollTop = own;
@@ -9987,10 +10404,13 @@
     if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
       window.__TAURI__.event.listen("menu-action", (event) => {
         const id = event.payload;
-        if (id === "app.check_updates") run(() => checkForUpdates(true));
-        else if (id === "app.servers") run(openServersPage);
-        else if (id === "app.tls_exceptions") openTlsExceptions();
-        else if (id === "app.mcp") openMcpDialog();
+        if (id === "app.settings") openSettings("appearance");
+        else if (id === "app.check_updates") {
+          openSettings("updates");
+          run(() => checkForUpdates(true));
+        } else if (id === "app.servers") openSettings("servers");
+        else if (id === "app.tls_exceptions") openSettings("tls");
+        else if (id === "app.mcp") openSettings("mcp");
         else if (id === "app.sign_out" && S.me) run(signOut);
         else if (id === "file.new_request" && S.me) run(() => newRequest());
         else if (id === "file.new_folder" && S.me) run(() => newFolder());
@@ -10041,7 +10461,7 @@
     };
 
     const loginServerBtn = $("login-server-btn");
-    if (loginServerBtn) loginServerBtn.onclick = () => run(openServersPage);
+    if (loginServerBtn) loginServerBtn.onclick = () => openSettings("servers");
 
     const localBtn = $("local-btn");
     if (localBtn) {
@@ -10092,7 +10512,7 @@
     };
     $("mcp-pill").onclick = () => {
       if (!MCP.running) {
-        openMcpDialog();
+        openSettings("mcp");
         return;
       }
       if (CON.open && CON.view === "mcp") toggleConsole(false);
@@ -10103,6 +10523,11 @@
 
     document.addEventListener("keydown", (e) => {
       const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key === ",") {
+        e.preventDefault();
+        openSettings("appearance");
+        return;
+      }
       if (mod && e.key === "Enter") run(send);
       if (mod && e.altKey && e.code === "KeyC" && S.me) {
         e.preventDefault();
@@ -10177,30 +10602,112 @@
   const app = window.__TAURI__ && window.__TAURI__.app;
   if (app && app.getVersion) app.getVersion().then((v) => (appVersion = v)).catch(() => {});
 
+  const UPD = {
+    status: null,
+    phase: "idle", // "idle" | "checking" | "up_to_date" | "available" | "installing" | "error"
+    info: null,
+    error: null,
+    checkedAt: null,
+  };
+
+  function isAutoUpdateCheckEnabled() {
+    return localStorage.getItem("dk.updates.autoCheck") !== "false";
+  }
+
+  function setAutoUpdateCheckEnabled(on) {
+    localStorage.setItem("dk.updates.autoCheck", on ? "true" : "false");
+  }
+
+  function redrawUpdatesIfOpen() {
+    if (SETTINGS_MODAL && (SETTINGS_MODAL.section === "updates" || SETTINGS_MODAL.section === "about")) {
+      renderSettingsContent();
+    }
+  }
+
+  async function loadUpdaterStatus() {
+    try {
+      UPD.status = await invoke("get_updater_status");
+      if (UPD.status && UPD.status.currentVersion && !appVersion) {
+        appVersion = UPD.status.currentVersion;
+      }
+    } catch {
+      // Non-fatal: UI falls back to appVersion and manual release URL.
+    }
+    redrawUpdatesIfOpen();
+  }
+
   let updateChecked = false;
   let updateBusy = false;
 
+  async function installUpdate() {
+    if (UPD.phase === "installing") return;
+    if (S.me && !(await leaveDraft())) return;
+    UPD.phase = "installing";
+    UPD.error = null;
+    redrawUpdatesIfOpen();
+    toast("Downloading the update…");
+    try {
+      await invoke("install_update");
+    } catch (err) {
+      UPD.phase = "error";
+      UPD.error = errText(err);
+      redrawUpdatesIfOpen();
+      toast(UPD.error, "error");
+    }
+  }
+
   async function checkForUpdates(manual) {
-    if (updateBusy) return;
+    if (updateBusy || UPD.phase === "installing") return;
     updateBusy = true;
+    UPD.phase = "checking";
+    UPD.error = null;
+    redrawUpdatesIfOpen();
     try {
       const info = await invoke("check_update");
+      UPD.checkedAt = new Date();
       if (!info) {
+        if (UPD.status && UPD.status.debugBuild) {
+          UPD.phase = "idle";
+          UPD.info = null;
+          redrawUpdatesIfOpen();
+          if (manual) toast("Auto-update is disabled in development builds.");
+          return;
+        }
+        if (UPD.status && !UPD.status.configured) {
+          UPD.phase = "idle";
+          UPD.info = null;
+          redrawUpdatesIfOpen();
+          if (manual) toast("Auto-update is not configured for this build.");
+          return;
+        }
+        UPD.phase = "up_to_date";
+        UPD.info = null;
+        redrawUpdatesIfOpen();
         if (manual) toast("You are on the latest version.");
         return;
       }
-      const notes = info.notes ? `\n\n${info.notes}` : "";
-      const ok = await confirmAction(
-        `Dakiya ${info.version} is available (you have ${info.currentVersion}).${notes}\n\nThe app restarts to finish the update.`,
-        "Update and restart",
-      );
-      if (!ok) return;
-      if (S.me && !(await leaveDraft())) return;
-      toast("Downloading the update…");
-      await invoke("install_update");
+      UPD.phase = "available";
+      UPD.info = info;
+      redrawUpdatesIfOpen();
+      if (manual) {
+        if (!SETTINGS_MODAL || SETTINGS_MODAL.section !== "updates") {
+          openSettings("updates");
+        }
+      } else {
+        const notes = info.notes ? `\n\n${info.notes}` : "";
+        const ok = await confirmAction(
+          `Dakiya ${info.version} is available (you have ${info.currentVersion}).${notes}\n\nThe app restarts to finish the update.`,
+          "Update and restart",
+        );
+        if (ok) await installUpdate();
+      }
     } catch (err) {
+      UPD.checkedAt = new Date();
+      UPD.phase = "error";
+      UPD.error = errText(err);
+      redrawUpdatesIfOpen();
       // Automatic checks stay quiet (for example when offline); a manual check says what failed.
-      if (manual) toast(errText(err), "error");
+      if (manual) toast(UPD.error, "error");
     } finally {
       updateBusy = false;
     }
@@ -10229,7 +10736,9 @@
     }
     if (!updateChecked) {
       updateChecked = true;
-      setTimeout(() => checkForUpdates(false), 3000);
+      if (isAutoUpdateCheckEnabled()) {
+        setTimeout(() => checkForUpdates(false), 3000);
+      }
     }
     const last = loadLastPlace();
     refreshMcpStatus(true).catch(() => {});

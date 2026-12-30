@@ -1460,6 +1460,9 @@ async fn build_form(state: &AppState, parts: Vec<FormPart>) -> Result<reqwest::m
 // repository. Every update is signed; the app only installs one that matches the public key in
 // tauri.conf.json (plugins.updater.pubkey). Development builds never update.
 
+const REPO_URL: &str = "https://github.com/aria-dev/dakiya";
+const RELEASES_URL: &str = "https://github.com/aria-dev/dakiya/releases/latest";
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateInfo {
@@ -1468,21 +1471,81 @@ struct UpdateInfo {
     notes: Option<String>,
 }
 
-/// Looks for a newer version. Returns None when this build is current or the updater is not configured.
-#[tauri::command]
-async fn check_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<UpdateInfo>, String> {
-    if cfg!(debug_assertions) {
-        return Ok(None);
-    }
-    let pubkey_empty = app
-        .config()
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdaterStatus {
+    configured: bool,
+    debug_build: bool,
+    current_version: String,
+    releases_url: String,
+}
+
+fn updater_pubkey_configured(app: &tauri::AppHandle) -> bool {
+    app.config()
         .plugins
         .0
         .get("updater")
         .and_then(|v| v.get("pubkey"))
         .and_then(Value::as_str)
-        .is_none_or(|k| k.trim().is_empty());
-    if pubkey_empty {
+        .is_some_and(|k| !k.trim().is_empty())
+}
+
+fn validate_external_url(url: &str) -> Result<reqwest::Url, String> {
+    const ERR: &str = "Only Dakiya GitHub links can be opened.";
+    let trimmed = url.trim();
+    if trimmed != REPO_URL && !trimmed.starts_with(&format!("{REPO_URL}/")) {
+        return Err(ERR.to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| ERR.to_string())?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("github.com")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || (parsed.path() != "/aria-dev/dakiya" && !parsed.path().starts_with("/aria-dev/dakiya/"))
+    {
+        return Err(ERR.to_string());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+fn get_updater_status(app: tauri::AppHandle) -> UpdaterStatus {
+    UpdaterStatus {
+        configured: updater_pubkey_configured(&app),
+        debug_build: cfg!(debug_assertions),
+        current_version: app.package_info().version.to_string(),
+        releases_url: RELEASES_URL.to_string(),
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = validate_external_url(&url)?;
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(parsed.as_str());
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", parsed.as_str()]);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(parsed.as_str());
+        c
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| format!("Could not open link: {e}"))
+}
+
+/// Looks for a newer version. Returns None when this build is current or the updater is not configured.
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<UpdateInfo>, String> {
+    if cfg!(debug_assertions) || !updater_pubkey_configured(&app) {
         return Ok(None);
     }
     let updater = app.updater().map_err(|e| format!("Updates are not set up: {e}"))?;
@@ -2208,6 +2271,7 @@ fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
         let _ = win.set_title("");
     }
 
+    let settings_item = MenuItemBuilder::with_id("app.settings", "Settings…").accelerator("CmdOrCtrl+,").build(app)?;
     let servers_item = MenuItemBuilder::with_id("app.servers", "Servers…").build(app)?;
     let mcp_item = MenuItemBuilder::with_id("app.mcp", "MCP Server…").build(app)?;
     let check_updates = MenuItemBuilder::with_id("app.check_updates", "Check for Updates…").build(app)?;
@@ -2216,6 +2280,7 @@ fn setup_macos_chrome(app: &tauri::App) -> tauri::Result<()> {
     let app_menu = SubmenuBuilder::new(app, "Dakiya")
         .item(&PredefinedMenuItem::about(app, Some("About Dakiya"), None)?)
         .separator()
+        .item(&settings_item)
         .item(&servers_item)
         .item(&mcp_item)
         .item(&check_updates)
@@ -2383,6 +2448,8 @@ fn main() {
             preview_store,
             check_update,
             install_update,
+            get_updater_status,
+            open_external_url,
             mcp_status,
             mcp_update_config,
             mcp_rotate_token,
@@ -2683,5 +2750,39 @@ mod mcp_activity_tests {
         assert_eq!(parse_mcp_api_target("/api/workspaces/"), ("workspaces", None));
         assert_eq!(parse_mcp_api_target("/api/variables/42/"), ("variables", Some(42)));
         assert_eq!(parse_mcp_api_target("/api/environments/7/"), ("environments", Some(7)));
+    }
+}
+
+#[cfg(test)]
+mod external_url_tests {
+    use super::{validate_external_url, RELEASES_URL, REPO_URL};
+
+    #[test]
+    fn validate_external_url_allowlists_repo_and_releases() {
+        assert_eq!(validate_external_url(REPO_URL).unwrap().as_str(), REPO_URL);
+        assert_eq!(validate_external_url(RELEASES_URL).unwrap().as_str(), RELEASES_URL);
+        assert!(validate_external_url("https://github.com/aria-dev/dakiya/releases/tag/v1.0.0").is_ok());
+        assert!(validate_external_url("https://github.com/aria-dev/dakiya/issues/45").is_ok());
+
+        for bad in [
+            "https://github.com/aria-dev/dakiya-evil",
+            "https://github.com/aria-dev/dakiya-evil/releases/latest",
+            "https://evil.com/aria-dev/dakiya",
+            "https://evil.com/aria-dev/dakiya/releases/latest",
+            "javascript:alert(1)",
+            "http://github.com/aria-dev/dakiya",
+            "http://github.com/aria-dev/dakiya/releases/latest",
+            "https://user:pass@github.com/aria-dev/dakiya",
+            "https://github.com/aria-dev/dakiya/../other",
+            "https://github.com/aria-dev/dakiya/%2e%2e/other",
+            "not-a-url",
+            "",
+        ] {
+            assert_eq!(
+                validate_external_url(bad).unwrap_err(),
+                "Only Dakiya GitHub links can be opened.",
+                "expected rejection for {bad}"
+            );
+        }
     }
 }
