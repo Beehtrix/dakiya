@@ -1,11 +1,12 @@
 # dakiya-desktop
 
-Desktop app for Dakiya, the internal API client. Rust and Tauri v2, Windows first.
+Desktop app for Dakiya, the API client. Rust and Tauri v2, targeting Windows and macOS.
 
 ## Status
 
-The MVP is built: sign-in through Authelia, workspaces, collections and folders, requests with every body type (none, raw, x-www-form-urlencoded, form-data, binary), variables and environments, sharing, user admin, console, a code snippet sidebar and over-the-air update support.
+Sign-in (server account or Local Mode), workspaces, collections and folders, requests with every body type (none, raw, x-www-form-urlencoded, form-data, binary), variables and environments, sharing, user admin, console, code snippet sidebar, and signed over-the-air update support are all implemented.
 
+- **Local Mode:** click **Continue without account** on the sign-in screen, or launch with `DAKIYA_LOCAL=1` (`true` also accepted). Workspaces, collections, folders, requests, saved responses, environments, and variables are stored locally in `<app_local_data_dir>/local-data.json` without a backend server. Server-only features (feedback, sharing, workspace visibility, and password change) are hidden while in Local Mode.
 - **Code snippets:** the `</>` button beside Send opens a sidebar with the request as cURL, Node.js (fetch), Python (requests) or Bash. Secret variables and Auth credentials show as `YOUR_...` placeholders unless "Include secret values" is ticked.
 - **Updates:** configure your own minisign public key and release feed URL in `src-tauri/tauri.conf.json` (`plugins.updater`) and set `bundle.createUpdaterArtifacts` to `true` to enable signed OTA updates. Dev builds never update.
 
@@ -13,41 +14,52 @@ The MVP is built: sign-in through Authelia, workspaces, collections and folders,
 
 ```
 src/                 Frontend: plain HTML, CSS and JS (no bundler)
+  app.js             Main UI logic
+  editing.js         Editor helpers (pure functions, tested in Node)
   snippets.js        Code snippet generators (pure functions, tested in Node)
   xml.js             XML colouring, checker and Beautify (pure functions, tested in Node)
-tests/               `node tests/snippets.test.js`, `node tests/xml.test.js`
+tests/               `node tests/editing.test.js`, `node tests/snippets.test.js`, `node tests/xml.test.js`
 src-tauri/           Rust backend (Tauri v2)
-  src/main.rs        Commands, including send_request
+  src/main.rs        Tauri commands, including send_request, sessions, and updates
+  src/local.rs       Local Mode store (`local-data.json`)
   tauri.conf.json    App config, window, CSP, bundle
   capabilities/      Permissions for the webview
-  icons/             Placeholder icons. Replace with `cargo tauri icon <png>`
+  icons/             App icons (regenerate with `cargo tauri icon <png>`)
 ```
 
-The frontend is plain files on purpose. This machine has Node 16, which is too old for current bundlers and the Tauri CLI. Add a bundler (Vite) when Node is upgraded or when the UI outgrows plain JS.
+The frontend is plain HTML, CSS, and JS files with no build step or bundler required.
 
-## Prerequisites (Windows)
+## Prerequisites
 
-- Rust (stable), installed with `rustup`. The MSVC toolchain and the "Desktop development with C++" workload from Visual Studio Build Tools.
-- WebView2 runtime (already on Windows 11).
+- Rust (stable), installed with `rustup`.
+- **Windows:** MSVC toolchain with the "Desktop development with C++" workload from Visual Studio Build Tools, and WebView2 runtime (preinstalled on Windows 11).
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
 - Tauri CLI: `cargo install tauri-cli --version "^2" --locked`
 
 ## Run
 
-```powershell
-cd dakiya-desktop\src-tauri
+```sh
+cd desktop/src-tauri
 cargo tauri dev
+```
+
+To start directly in Local Mode:
+
+```sh
+DAKIYA_LOCAL=1 cargo tauri dev
 ```
 
 ## Build
 
-```powershell
-cd dakiya-desktop\src-tauri
+```sh
+cd desktop/src-tauri
 cargo tauri build
 ```
 
-The installer goes to `src-tauri\target\release\bundle\nsis\`.
+Bundles are written under `desktop/src-tauri/target/release/bundle/` (NSIS on Windows, `.app` / `.dmg` on macOS).
 
 ## Notes
 
 - The app runs `send_request` in Rust, so requests are not limited by browser CORS rules.
-- Secrets typed into auth fields live only in memory for now. Encrypted storage comes with persistence.
+- Remembered sign-in sessions are stored in the OS credential store (Windows Credential Manager / macOS Keychain) via `keyring`, never in plain text files.
+- Secret values are masked in the UI and code snippet sidebar by default.

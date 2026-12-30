@@ -27,6 +27,12 @@ const SEND_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Binary responses up to this size are passed to the UI (as base64) for preview and saving.
 const MAX_BINARY_VIEW_BYTES: usize = 25 * 1024 * 1024;
+/// Maximum response body size read into memory for user-sent requests.
+const MAX_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
+/// Maximum decoded binary size accepted by `save_binary_file`.
+const MAX_SAVE_BINARY_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum base64 input length corresponding to `MAX_SAVE_BINARY_BYTES`.
+const MAX_SAVE_BINARY_BASE64_BYTES: usize = MAX_SAVE_BINARY_BYTES.div_ceil(3) * 4;
 
 /// True when the body must not be turned into text: images (SVG is text and stays text), PDF, audio,
 /// video, or bytes that are not valid UTF-8.
@@ -100,7 +106,7 @@ fn enter_local_mode(state: State<'_, AppState>) -> Result<Value, String> {
 // from its own address (dkpreview), which carries its own CSP: no scripts, no forms.
 
 /// Previews kept in memory; the oldest goes first.
-const MAX_PREVIEWS: usize = 6;
+const MAX_PREVIEWS: usize = 16;
 
 struct Preview {
     id: u64,
@@ -133,19 +139,54 @@ fn preview_mime(content_type: &str) -> Option<&'static str> {
     })
 }
 
+/// Returns true when HTML already contains a `<base` tag (followed by ASCII whitespace).
+fn has_base_tag(lower_html: &str) -> bool {
+    let bytes = lower_html.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = lower_html[offset..].find("<base") {
+        let pos = offset + rel;
+        let next = pos + "<base".len();
+        if bytes.get(next).is_some_and(u8::is_ascii_whitespace) {
+            return true;
+        }
+        offset = next;
+    }
+    false
+}
+
+/// Finds the insertion offset right after the opening `<head...>` tag.
+/// Ignores tags that only share the prefix, such as `<header>` or `<heading>`.
+fn find_head_end(lower_html: &str) -> Option<usize> {
+    let bytes = lower_html.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = lower_html[offset..].find("<head") {
+        let pos = offset + rel;
+        let next = pos + "<head".len();
+        if let Some(&ch) = bytes.get(next) {
+            if ch == b'>' || ch.is_ascii_whitespace() {
+                return lower_html[next..].find('>').map(|end| next + end + 1);
+            }
+        }
+        offset = next;
+    }
+    None
+}
+
 /// Adds <base href> so relative links and images in the page load from the address it came from.
 fn with_base(html: &str, base: &str) -> String {
     let safe = base.starts_with("http://") || base.starts_with("https://");
-    if !safe || html.to_ascii_lowercase().contains("<base ") {
+    let lower = html.to_ascii_lowercase();
+    if !safe || has_base_tag(&lower) {
         return html.to_string();
     }
-    let tag = format!("<base href=\"{}\">", base.replace('"', "%22").replace('<', "%3C").replace('>', "%3E"));
-    let lower = html.to_ascii_lowercase();
-    if let Some(head) = lower.find("<head") {
-        if let Some(end) = lower[head..].find('>') {
-            let at = head + end + 1;
-            return format!("{}{}{}", &html[..at], tag, &html[at..]);
-        }
+    let escaped = base
+        .replace('&', "&amp;")
+        .replace('"', "%22")
+        .replace('<', "%3C")
+        .replace('>', "%3E");
+    let tag = format!("<base href=\"{escaped}\">");
+    if let Some(at) = find_head_end(&lower) {
+        return format!("{}{}{}", &html[..at], tag, &html[at..]);
     }
     format!("{tag}{html}")
 }
@@ -358,9 +399,9 @@ fn update_accounts(state: &AppState, change: impl FnOnce(&mut AccountsFile)) {
     let mut file = read_accounts(state);
     change(&mut file);
     if let Ok(text) = serde_json::to_string_pretty(&file) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        let tmp = path.with_file_name(format!("accounts.json.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }
@@ -417,8 +458,9 @@ fn load_stored_cookies(state: &AppState, username: &str) -> Option<StoredCookies
 /// Puts stored cookies back in a jar, each for the host it was sent to.
 fn restore_cookies(jar: &Jar, base: &str, header: &str) {
     let Ok(url) = reqwest::Url::parse(base) else { return };
+    let secure = if url.scheme() == "https" { "; Secure" } else { "" };
     for pair in header.split(';').map(str::trim).filter(|p| p.contains('=')) {
-        jar.add_cookie_str(&format!("{pair}; Path=/; Secure; HttpOnly"), &url);
+        jar.add_cookie_str(&format!("{pair}; Path=/{secure}; HttpOnly"), &url);
     }
 }
 
@@ -632,12 +674,29 @@ struct ApiCall {
     body: Option<Value>,
 }
 
+/// Validates and resolves an API path against `api_base`, ensuring the result stays on the
+/// exact same origin (scheme, host, port) and under `/api/`.
+fn validate_api_url(api_base: &str, path: &str) -> Result<reqwest::Url, String> {
+    if !path.starts_with("/api/") || path.contains("://") || path.contains("..") {
+        return Err("Invalid API path.".to_string());
+    }
+    let base = reqwest::Url::parse(api_base).map_err(|_| "Invalid API path.".to_string())?;
+    let joined = reqwest::Url::parse(&format!("{}{}", api_base.trim_end_matches('/'), path))
+        .map_err(|_| "Invalid API path.".to_string())?;
+    if joined.scheme() != base.scheme()
+        || joined.host_str().map(str::to_ascii_lowercase) != base.host_str().map(str::to_ascii_lowercase)
+        || joined.port_or_known_default() != base.port_or_known_default()
+        || !joined.path().starts_with("/api/")
+    {
+        return Err("Invalid API path.".to_string());
+    }
+    Ok(joined)
+}
+
 /// Calls the Dakiya backend. The path must start with /api/ so the webview cannot reach other hosts.
 #[tauri::command]
 async fn api_call(state: State<'_, AppState>, call: ApiCall) -> Result<Value, String> {
-    if !call.path.starts_with("/api/") || call.path.contains("://") || call.path.contains("..") {
-        return Err("Invalid API path.".to_string());
-    }
+    let url = validate_api_url(&state.api_base, &call.path)?;
     let method = call.method.trim().to_ascii_uppercase();
     if !ALLOWED_METHODS.contains(&method.as_str()) {
         return Err(format!("Unsupported method: {method}"));
@@ -657,7 +716,7 @@ async fn api_call(state: State<'_, AppState>, call: ApiCall) -> Result<Value, St
     }
 
     let client = current_client(&state)?;
-    let mut request = client.request(method, format!("{}{}", state.api_base, call.path));
+    let mut request = client.request(method, url);
     if let Some(body) = call.body {
         request = request.json(&body);
     }
@@ -843,6 +902,8 @@ fn classify(err: &reqwest::Error, causes: &[String]) -> (String, Option<String>)
         ("Timeout", format!("Could not connect within {} s. Is the host reachable from this network?", SEND_CONNECT_TIMEOUT.as_secs()))
     } else if err.is_timeout() {
         ("Timeout", format!("The server sent nothing for {} minutes.", SEND_IDLE_TIMEOUT.as_secs() / 60))
+    } else if has("tls verification is disabled") {
+        ("Redirect", "Blocked a redirect to another host because TLS certificate checks are disabled for the initial host. Send a request directly to that host instead.".to_string())
     } else if has("unknownissuer") || has("unknown issuer") || has("self signed") || has("self-signed") {
         ("TLS", "The server's certificate is not signed by a trusted authority (self-signed or a private CA). Install that CA in your OS trust store, or use http for local testing.".to_string())
     } else if has("notvalidforname") || has("not valid for name") || has("certificate is not valid for") {
@@ -906,7 +967,8 @@ fn header_list(headers: &reqwest::header::HeaderMap) -> Vec<KeyValue> {
 ///
 /// This uses a separate client with no Dakiya session cookies, so credentials for the
 /// API under test never leak to Dakiya and the Dakiya session never leaks to other hosts.
-/// Certificates are always checked strictly here, also in development builds.
+/// Certificates are checked strictly unless `ignore_tls` is set for a user-approved host
+/// exception, in which case redirects to any other host are blocked.
 #[tauri::command]
 async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Result<SendResponse, SendFailure> {
     let method = input.method.trim().to_ascii_uppercase();
@@ -919,6 +981,9 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
         return Err(SendFailure::setup("Only http and https URLs are supported."));
     }
 
+    // When TLS verification is skipped for an excepted host, never follow redirects elsewhere.
+    let initial_host = url.host_str().map(str::to_ascii_lowercase);
+    let ignore_tls = input.ignore_tls;
     // Each redirect is recorded for the console.
     let redirects: Arc<Mutex<Vec<Redirect>>> = Arc::new(Mutex::new(Vec::new()));
     let seen = redirects.clone();
@@ -926,6 +991,9 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
         let from = attempt.previous().last().map(|u| u.to_string()).unwrap_or_default();
         if let Ok(mut list) = seen.lock() {
             list.push(Redirect { status: attempt.status().as_u16(), from, to: attempt.url().to_string() });
+        }
+        if ignore_tls && attempt.url().host_str().map(str::to_ascii_lowercase) != initial_host {
+            return attempt.error("redirect to a different host blocked because TLS verification is disabled");
         }
         if attempt.previous().len() > MAX_REDIRECTS {
             attempt.error("too many redirects")
@@ -1004,16 +1072,27 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
         headers: sent_headers,
     };
 
+    enum ReadOutcome {
+        Reqwest(reqwest::Error),
+        TooLarge,
+    }
+
     let started = Instant::now();
     let work = async {
-        let response = client.execute(request).await?;
+        let mut response = client.execute(request).await.map_err(ReadOutcome::Reqwest)?;
         let status = response.status();
         let headers = header_list(response.headers());
         let final_url = response.url().to_string();
         let http_version = format!("{:?}", response.version());
         let remote_addr = response.remote_addr().map(|a| a.to_string());
-        let bytes = response.bytes().await?;
-        Ok::<_, reqwest::Error>((status, headers, final_url, http_version, remote_addr, bytes))
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(ReadOutcome::Reqwest)? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                return Err(ReadOutcome::TooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok::<_, ReadOutcome>((status, headers, final_url, http_version, remote_addr, bytes))
     };
 
     // Cancel stops the request at any point, also while the body is still arriving.
@@ -1041,8 +1120,21 @@ async fn send_request(state: State<'_, AppState>, input: SendRequestInput) -> Re
             duration_ms: started.elapsed().as_millis() as u64,
         });
     };
-    let (status, headers, final_url, http_version, remote_addr, bytes) =
-        result.map_err(|e| failure_from(&e, &sent, &redirects, started))?;
+    let (status, headers, final_url, http_version, remote_addr, bytes) = match result {
+        Ok(parts) => parts,
+        Err(ReadOutcome::Reqwest(e)) => return Err(failure_from(&e, &sent, &redirects, started)),
+        Err(ReadOutcome::TooLarge) => {
+            return Err(SendFailure {
+                message: format!("Response exceeds the {} MB limit.", MAX_RESPONSE_BYTES / 1024 / 1024),
+                kind: "Response".to_string(),
+                hint: Some("Download large responses with curl or a dedicated tool.".to_string()),
+                causes: Vec::new(),
+                sent: Some(sent),
+                redirects: redirects.lock().map(|r| r.clone()).unwrap_or_default(),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+        }
+    };
 
     let content_type = headers
         .iter()
@@ -1119,6 +1211,18 @@ fn canonical(path: &str) -> Option<String> {
     std::fs::canonicalize(path).ok().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Strips the Windows verbatim path prefix (`\\?\`, or `\\?\UNC\`) for display and snippets.
+/// Leaves POSIX paths and normal Windows paths untouched.
+fn strip_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
 fn approve(state: &AppState, path: &str) -> Result<(), String> {
     let file = approved_path(state).ok_or("The app's data folder is not available.")?;
     let mut list = read_approved(state);
@@ -1128,7 +1232,13 @@ fn approve(state: &AppState, path: &str) -> Result<(), String> {
         list.drain(..list.len() - MAX_APPROVED_FILES);
     }
     let json = serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?;
-    std::fs::write(file, json).map_err(|e| format!("Could not remember the file: {e}"))
+    let tmp = file.with_file_name(format!("{APPROVED_FILES}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, json).map_err(|e| format!("Could not remember the file: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &file) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Could not remember the file: {e}"));
+    }
+    Ok(())
 }
 
 /// Opens the system file dialog. The chosen file may then be sent from this computer.
@@ -1146,7 +1256,7 @@ async fn pick_file(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<
     }
     approve(&state, &path)?;
     let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Some(PickedFile { path, name, size: meta.len() }))
+    Ok(Some(PickedFile { path: strip_verbatim_prefix(&path), name, size: meta.len() }))
 }
 
 /// Saves text the app made (for example new users' passwords) where the user chooses in the
@@ -1184,7 +1294,16 @@ async fn save_text_file(
 /// Saves a binary response body (base64 from the UI) where the user chooses.
 #[tauri::command]
 async fn save_binary_file(app: tauri::AppHandle, name: String, base64: String, ext: String) -> Result<bool, String> {
-    let bytes = BASE64.decode(base64.as_bytes()).map_err(|_| "The data could not be read.".to_string())?;
+    if base64.len() > MAX_SAVE_BINARY_BASE64_BYTES {
+        return Err(format!("The file is too large to save (max {} MB).", MAX_SAVE_BINARY_BYTES / 1024 / 1024));
+    }
+    let bytes = tokio::task::spawn_blocking(move || BASE64.decode(base64.as_bytes()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "The data could not be read.".to_string())?;
+    if bytes.len() > MAX_SAVE_BINARY_BYTES {
+        return Err(format!("The file is too large to save (max {} MB).", MAX_SAVE_BINARY_BYTES / 1024 / 1024));
+    }
     let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
     let ext = if ext.is_empty() { "bin".to_string() } else { ext };
     let name: String = name
@@ -1306,10 +1425,21 @@ struct UpdateInfo {
     notes: Option<String>,
 }
 
-/// Looks for a newer version. Returns None when this build is current.
+/// Looks for a newer version. Returns None when this build is current or the updater is not configured.
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<UpdateInfo>, String> {
     if cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    let pubkey_empty = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(Value::as_str)
+        .is_none_or(|k| k.trim().is_empty());
+    if pubkey_empty {
         return Ok(None);
     }
     let updater = app.updater().map_err(|e| format!("Updates are not set up: {e}"))?;
@@ -1490,7 +1620,13 @@ fn main() {
 
 #[cfg(test)]
 mod binary_body_tests {
-    use super::{is_binary_body, preview_mime, with_base};
+    use super::{
+        classify, is_binary_body, preview_mime, restore_cookies, strip_verbatim_prefix, validate_api_url, with_base,
+    };
+    use reqwest::cookie::{CookieStore, Jar};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
 
     #[test]
     fn preview_types_and_base() {
@@ -1503,6 +1639,148 @@ mod binary_body_tests {
         assert_eq!(with_base("<p>hi</p>", "https://a.test/"), "<base href=\"https://a.test/\"><p>hi</p>");
         assert_eq!(with_base("<p>hi</p>", "file:///c:/x"), "<p>hi</p>");
         assert_eq!(with_base("<base href=\"/z/\"><p/>", "https://a.test/"), "<base href=\"/z/\"><p/>");
+    }
+
+    #[test]
+    fn with_base_handles_prefix_tags_whitespace_and_ampersands() {
+        assert_eq!(
+            with_base("<header><p>nav</p></header>", "https://a.test/"),
+            "<base href=\"https://a.test/\"><header><p>nav</p></header>"
+        );
+        assert_eq!(
+            with_base("<header><h1>x</h1></header><head><title>t</title></head>", "https://a.test/"),
+            "<header><h1>x</h1></header><head><base href=\"https://a.test/\"><title>t</title></head>"
+        );
+        assert_eq!(
+            with_base("<heading>h</heading>", "https://a.test/"),
+            "<base href=\"https://a.test/\"><heading>h</heading>"
+        );
+        assert_eq!(
+            with_base("<base\nhref=\"/z/\"><p/>", "https://a.test/"),
+            "<base\nhref=\"/z/\"><p/>"
+        );
+        assert_eq!(
+            with_base("<base\thref=\"/z/\"><p/>", "https://a.test/"),
+            "<base\thref=\"/z/\"><p/>"
+        );
+        assert_eq!(
+            with_base("<p>hi</p>", "https://a.test/?a=1&b=2\"<>"),
+            "<base href=\"https://a.test/?a=1&amp;b=2%22%3C%3E\"><p>hi</p>"
+        );
+    }
+
+    #[test]
+    fn validate_api_url_restricts_origin_and_prefix() {
+        let base = "https://api.dakiya.test";
+        let ok = validate_api_url(base, "/api/workspaces/?a=1").unwrap();
+        assert_eq!(ok.as_str(), "https://api.dakiya.test/api/workspaces/?a=1");
+        assert!(validate_api_url(base, "//evil.com/api/me/").is_err());
+        assert!(validate_api_url(base, "/api/../admin/").is_err());
+        assert!(validate_api_url(base, "/api/x?next=https://evil.com").is_err());
+        assert!(validate_api_url(base, "/other/path").is_err());
+        assert!(validate_api_url("https://api.dakiya.test:8443", "/api/me/").is_ok());
+        assert!(validate_api_url("not-a-url", "/api/me/").is_err());
+        // Host/scheme/port mismatch check via malformed base/path combinations.
+        assert!(validate_api_url(base, "/api@evil.com/").is_err());
+        assert!(validate_api_url(base, "/api\\@evil.com/").is_err());
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_handles_windows_and_posix() {
+        assert_eq!(strip_verbatim_prefix(r"\\?\C:\foo\bar.txt"), r"C:\foo\bar.txt");
+        assert_eq!(strip_verbatim_prefix(r"\\?\UNC\server\share\file.txt"), r"\\server\share\file.txt");
+        assert_eq!(strip_verbatim_prefix("/Users/alice/file.txt"), "/Users/alice/file.txt");
+        assert_eq!(strip_verbatim_prefix(r"C:\normal\path.txt"), r"C:\normal\path.txt");
+    }
+
+    #[test]
+    fn restore_cookies_respects_scheme_for_secure_flag() {
+        let jar = Jar::default();
+        restore_cookies(&jar, "https://api.test", "sid=abc");
+        let https_url = reqwest::Url::parse("https://api.test/api/me/").unwrap();
+        let downgraded = reqwest::Url::parse("http://api.test/api/me/").unwrap();
+        assert_eq!(jar.cookies(&https_url).and_then(|v| v.to_str().ok().map(str::to_string)).as_deref(), Some("sid=abc"));
+        assert!(jar.cookies(&downgraded).is_none());
+
+        let http_jar = Jar::default();
+        restore_cookies(&http_jar, "http://127.0.0.1:8080", "sid=xyz");
+        let http_url = reqwest::Url::parse("http://127.0.0.1:8080/api/me/").unwrap();
+        assert_eq!(http_jar.cookies(&http_url).and_then(|v| v.to_str().ok().map(str::to_string)).as_deref(), Some("sid=xyz"));
+    }
+
+    #[test]
+    fn classify_maps_constructible_errors() {
+        let builder_err = reqwest::Client::new().get("http://[invalid").build().unwrap_err();
+        let (kind, hint) = classify(&builder_err, &[builder_err.to_string()]);
+        assert_eq!(kind, "Setup");
+        assert!(hint.is_some());
+
+        // TLS cause string classification.
+        let (kind, hint) = classify(&builder_err, &["invalid peer certificate: UnknownIssuer".to_string()]);
+        assert_eq!(kind, "TLS");
+        assert!(hint.unwrap().contains("not signed by a trusted authority"));
+
+        // Redirect blocked due to ignore_tls.
+        let (kind, hint) = classify(
+            &builder_err,
+            &["redirect to a different host blocked because TLS verification is disabled".to_string()],
+        );
+        assert_eq!(kind, "Redirect");
+        assert!(hint.unwrap().contains("TLS certificate checks are disabled"));
+
+        // DNS cause string classification.
+        let (kind, _) = classify(&builder_err, &["dns error: failed to lookup address information".to_string()]);
+        assert_eq!(kind, "DNS");
+
+        // Actual timeout error against a silent local listener.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 256];
+                let _ = stream.read(&mut buf);
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let timeout_err = tauri::async_runtime::block_on(async {
+            reqwest::Client::builder()
+                .timeout(Duration::from_millis(100))
+                .build()
+                .unwrap()
+                .get(format!("http://{addr}/"))
+                .send()
+                .await
+                .unwrap_err()
+        });
+        let (kind, hint) = classify(&timeout_err, &[timeout_err.to_string()]);
+        assert_eq!(kind, "Timeout");
+        assert!(hint.is_some());
+
+        // Actual redirect-limit error against a self-redirecting listener.
+        let rlistener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let raddr = rlistener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                if let Ok((mut stream, _)) = rlistener.accept() {
+                    let mut buf = [0u8; 256];
+                    let _ = stream.read(&mut buf);
+                    let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{raddr}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+        let redir_err = tauri::async_runtime::block_on(async {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::limited(1))
+                .build()
+                .unwrap()
+                .get(format!("http://{raddr}/"))
+                .send()
+                .await
+                .unwrap_err()
+        });
+        let (kind, hint) = classify(&redir_err, &[redir_err.to_string()]);
+        assert_eq!(kind, "Redirect");
+        assert!(hint.is_some());
     }
 
     #[test]

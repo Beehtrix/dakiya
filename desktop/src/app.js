@@ -186,12 +186,12 @@
     backdrop.append(
       el(
         "div",
-        { class: "dialog", role: "dialog", "aria-label": title },
+        { class: "dialog", role: "dialog", "aria-modal": "true", "aria-label": title },
         el(
           "div",
           { class: "dialog-head" },
           el("strong", {}, title),
-          el("button", { class: "icon-btn", type: "button", title: "Close", onclick: close }, "×"),
+          el("button", { class: "icon-btn", type: "button", title: "Close", "aria-label": "Close", onclick: close }, "×"),
         ),
         content,
       ),
@@ -372,7 +372,13 @@
     e.preventDefault();
     const selected = String(window.getSelection() || "");
     if (selected.trim()) {
-      showMenu(e.clientX, e.clientY, [{ label: "Copy", action: () => copyText(selected) }]);
+      showMenu(e.clientX, e.clientY, [{
+        label: "Copy",
+        action: async () => {
+          await copyText(selected);
+          toast("Copied", "ok");
+        },
+      }]);
     } else if (S.me && S.workspace && e.target.closest && e.target.closest(".sidebar")) {
       showMenu(e.clientX, e.clientY, [{ label: "New…", action: openNewDialog }]);
     } else {
@@ -380,12 +386,9 @@
     }
   }
 
-  async function copyText(text) {
-    await navigator.clipboard.writeText(text);
-    toast("Copied", "ok");
-  }
-
   // ---------- Permissions ----------
+
+  const isLocal = () => !!(S.me && S.me.is_local);
 
   const canEditCol = () => !!S.collection && EDIT_ROLES.includes(S.collection.role);
   const canEditWs = () => !!S.workspace && EDIT_ROLES.includes(S.workspace.role);
@@ -461,18 +464,51 @@
 
   // Shares made by others show up when this window is focused again (at most every 20 s).
   let lastShareRefresh = 0;
+  const wsSig = (list) => JSON.stringify((list || []).map((w) => [w.id, w.name, w.role, w.visibility, !!w.shared_only]));
+  const colSig = (list) => JSON.stringify((list || []).map((c) => [c.id, c.name, c.role]));
   async function refreshShares() {
     if (!S.me || !S.workspaces || S.sending || Date.now() - lastShareRefresh < 20000) return;
     lastShareRefresh = Date.now();
+    const prevWs = wsSig(S.workspaces);
+    const prevCol = colSig(S.collections);
     const list = await api("GET", "/api/workspaces/");
+    if (!S.me) return;
     S.workspaces = list;
+    let changed = wsSig(list) !== prevWs;
     if (S.workspace) {
       const fresh = list.find((w) => w.id === S.workspace.id);
-      if (!fresh) return renderAll();
+      if (!fresh) {
+        const oldName = S.workspace.name;
+        clearTimeout(saveTimer);
+        S.workspace = null;
+        S.collections = [];
+        S.collection = null;
+        S.folders = [];
+        S.requests = [];
+        S.saved = [];
+        S.draft = null;
+        S.savedView = null;
+        S.response = null;
+        S.lastSent = null;
+        S.environments = [];
+        S.environment = null;
+        S.envVars = [];
+        S.collVars = [];
+        S.tabs = [];
+        S.dirty = false;
+        S.saveError = false;
+        S.page = "request";
+        toast(`You no longer have access to "${oldName}".`, "error");
+        renderAll();
+        return;
+      }
+      const wsId = S.workspace.id;
       S.workspace = fresh;
       await refreshCollections();
+      if (!S.me || !S.workspace || S.workspace.id !== wsId) return;
+      if (colSig(S.collections) !== prevCol) changed = true;
     }
-    renderAll();
+    if (changed) renderAll();
   }
   window.addEventListener("focus", () => refreshShares().catch(() => {}));
 
@@ -598,7 +634,6 @@
       row.folder = S.draft.folder;
     }
     renderSidebar();
-    renderHeader();
     renderSaveState();
     renderTabs();
     renderSnippet();
@@ -687,7 +722,15 @@
     setBooting(false);
     localStorage.removeItem("fl.lastUser");
     // Nothing of the previous account stays on screen or in memory.
+    clearTimeout(saveTimer);
+    for (const t of varTimers.values()) clearTimeout(t);
+    varTimers.clear();
     S.admin = null;
+    S.fb = null;
+    S.an = null;
+    S.wsPage = null;
+    ROWCLIP = null;
+    lineClip = null;
     S.response = null;
     S.savedView = null;
     S.lastSent = null;
@@ -698,6 +741,7 @@
     S.collection = null;
     S.draft = null;
     responseView = null;
+    syncPresence();
     // The log may hold another account's requests and responses.
     clearConsole();
     toggleConsole(false);
@@ -2886,7 +2930,7 @@
 
   const VAR_MARK = ""; // Private-use character: cannot clash with real JSON text.
 
-  // Formats JSON text. {{variables}} outside strings are allowed, as in Postman.
+  // Formats JSON text. {{variables}} outside strings and // or /* */ comments are allowed, as in Postman.
   // Values are copied as written (never parsed and re-printed), so large numbers keep every digit.
   function beautifyJson(text) {
     const tokens = [];
@@ -2907,6 +2951,20 @@
         masked += ch;
         continue;
       }
+      if (ch === "/" && text[i + 1] === "/") {
+        const end = text.indexOf("\n", i + 2);
+        const stop = end < 0 ? text.length : end;
+        masked += text.slice(i, stop);
+        i = stop - 1;
+        continue;
+      }
+      if (ch === "/" && text[i + 1] === "*") {
+        const end = text.indexOf("*/", i + 2);
+        const stop = end < 0 ? text.length : end + 2;
+        masked += text.slice(i, stop);
+        i = stop - 1;
+        continue;
+      }
       if (ch === "{" && text[i + 1] === "{") {
         const end = text.indexOf("}}", i + 2);
         if (end > 0) {
@@ -2918,13 +2976,29 @@
       }
       masked += ch;
     }
-    JSON.parse(masked); // Throws with a readable message when the body is not valid JSON.
+    const forCheck = window.DakiyaSnippets && window.DakiyaSnippets.stripJsonComments
+      ? window.DakiyaSnippets.stripJsonComments(masked)
+      : masked;
+    JSON.parse(forCheck); // Throws with a readable message when the body is not valid JSON.
 
     let out = "";
     let depth = 0;
     inStr = false;
     esc = false;
     const newline = () => "\n" + "  ".repeat(depth);
+    const nextNonWs = (idx) => {
+      for (let k = idx; k < masked.length; k += 1) {
+        if (!/\s/.test(masked[k])) return masked[k];
+      }
+      return "";
+    };
+    const sameLineAsPrev = (idx) => {
+      for (let k = idx - 1; k >= 0; k -= 1) {
+        if (masked[k] === "\n") return false;
+        if (masked[k] !== " " && masked[k] !== "\t" && masked[k] !== "\r") return true;
+      }
+      return false;
+    };
     for (let i = 0; i < masked.length; i += 1) {
       const ch = masked[i];
       if (inStr) {
@@ -2935,6 +3009,41 @@
         continue;
       }
       if (ch === " " || ch === "\n" || ch === "\r" || ch === "\t") continue;
+      if (ch === "/" && masked[i + 1] === "/") {
+        const end = masked.indexOf("\n", i + 2);
+        const stop = end < 0 ? masked.length : end;
+        const comment = masked.slice(i, stop);
+        const next = nextNonWs(stop);
+        if (sameLineAsPrev(i)) {
+          out = out.replace(/\n[ ]*$/, "");
+          out += (out && !/\s$/.test(out) ? " " : "") + comment;
+        } else {
+          if (out && !/\n[ ]*$/.test(out)) out += newline();
+          out += comment;
+        }
+        if (next && next !== "}" && next !== "]") out += newline();
+        i = stop - 1;
+        continue;
+      }
+      if (ch === "/" && masked[i + 1] === "*") {
+        const end = masked.indexOf("*/", i + 2);
+        const stop = end < 0 ? masked.length : end + 2;
+        const comment = masked.slice(i, stop);
+        const next = nextNonWs(stop);
+        const inline = sameLineAsPrev(i);
+        const breakAfter = !!next && next !== "}" && next !== "]" && (!inline || masked.slice(stop, masked.indexOf(next, stop)).includes("\n"));
+        if (inline) {
+          out = out.replace(/\n[ ]*$/, "");
+          out += (out && !/\s$/.test(out) ? " " : "") + comment;
+        } else {
+          if (out && !/\n[ ]*$/.test(out)) out += newline();
+          out += comment;
+        }
+        if (breakAfter) out += newline();
+        else if (next && next !== "," && next !== ":" && next !== "}" && next !== "]") out += " ";
+        i = stop - 1;
+        continue;
+      }
       if (ch === '"') {
         inStr = true;
         out += ch;
@@ -3621,13 +3730,13 @@
       "div",
       { class: "ws-card" },
       el("h3", {}, ws.name),
-      el("div", { class: "seg-group", role: "group", "aria-label": "Visibility" }, segment("private", "Private"), segment("public", "Public")),
-      el("p", { class: "muted" }, VISIBILITY_HELP[ws.visibility]),
-      isOwner ? null : el("p", { class: "muted" }, "Only a workspace admin can change this."),
+      isLocal() ? null : el("div", { class: "seg-group", role: "group", "aria-label": "Visibility" }, segment("private", "Private"), segment("public", "Public")),
+      isLocal() ? el("p", { class: "muted" }, "Stored locally on this computer.") : el("p", { class: "muted" }, VISIBILITY_HELP[ws.visibility]),
+      isLocal() || isOwner ? null : el("p", { class: "muted" }, "Only a workspace admin can change this."),
       el(
         "div",
         { class: "row-actions" },
-        el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => openShare("workspace") }, "Share with people…"),
+        isLocal() ? null : el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => openShare("workspace") }, "Share with people…"),
         isOwner ? el("button", { class: "btn-secondary btn-small", type: "button", onclick: () => run(() => renameWorkspace(ws)) }, "Rename…") : null,
         isOwner ? el("button", { class: "danger-link btn-small", type: "button", onclick: () => run(() => deleteWorkspace(ws)) }, "Delete workspace…") : null,
       ),
@@ -3733,25 +3842,28 @@
         renderAllWorkspaces();
       },
     });
+    const local = isLocal();
     const row = (w) =>
       el(
         "div",
-        { class: "admin-row ws-row", role: "row" },
-        el("input", {
-          type: "checkbox",
-          class: "kv-check",
-          "aria-label": `Select ${w.name}`,
-          checked: W.selected.has(w.id),
-          disabled: w.role !== "admin",
-          title: w.role === "admin" ? "" : "Only a workspace admin can change this.",
-          onchange: (e) => {
-            if (e.target.checked) W.selected.add(w.id);
-            else W.selected.delete(w.id);
-            renderAllWorkspaces();
-          },
-        }),
+        { class: "admin-row ws-row" + (local ? " local" : ""), role: "row" },
+        local
+          ? null
+          : el("input", {
+              type: "checkbox",
+              class: "kv-check",
+              "aria-label": `Select ${w.name}`,
+              checked: W.selected.has(w.id),
+              disabled: w.role !== "admin",
+              title: w.role === "admin" ? "" : "Only a workspace admin can change this.",
+              onchange: (e) => {
+                if (e.target.checked) W.selected.add(w.id);
+                else W.selected.delete(w.id);
+                renderAllWorkspaces();
+              },
+            }),
         el("span", { title: w.name }, w.name),
-        el("span", { class: "status-pill " + (w.visibility === "public" ? "on" : "off") }, w.visibility === "public" ? "Public" : "Private"),
+        local ? null : el("span", { class: "status-pill " + (w.visibility === "public" ? "on" : "off") }, w.visibility === "public" ? "Public" : "Private"),
         el("span", { class: "muted" }, ROLE_NAMES[w.role] || "None"),
       );
     const table = el(
@@ -3759,9 +3871,9 @@
       { class: "admin-table", role: "table" },
       el(
         "div",
-        { class: "admin-row ws-row admin-head", role: "row" },
-        allBox,
-        ...["Workspace", "Visibility", "Your role"].map((t) => el("span", { role: "columnheader" }, t)),
+        { class: "admin-row ws-row admin-head" + (local ? " local" : ""), role: "row" },
+        local ? null : allBox,
+        ...(local ? ["Workspace", "Your role"] : ["Workspace", "Visibility", "Your role"]).map((t) => el("span", { role: "columnheader" }, t)),
       ),
       ...shown.map(row),
       shown.length ? null : el("p", { class: "muted admin-empty" }, "No workspace matches."),
@@ -3777,16 +3889,16 @@
       el(
         "div",
         { class: "admin-body" },
-        el("p", { class: "muted" }, "Make several workspaces public or private at once. You can change the ones where you are an admin."),
+        el("p", { class: "muted" }, local ? "Your local workspaces on this computer." : "Make several workspaces public or private at once. You can change the ones where you are an admin."),
         el(
           "div",
           { class: "admin-toolbar" },
           search,
-          filter,
-          el("span", { class: "muted" }, `${publicCount} public of ${listed.length}`),
+          local ? null : filter,
+          local ? null : el("span", { class: "muted" }, `${publicCount} public of ${listed.length}`),
           el("span", { class: "grow-text" }),
-          bulk("public", "Make public"),
-          bulk("private", "Make private"),
+          local ? null : bulk("public", "Make public"),
+          local ? null : bulk("private", "Make private"),
         ),
         table,
       ),
@@ -5364,7 +5476,6 @@
     renderAnalytics();
     renderSidebar();
     renderTabs();
-    renderHeader();
     renderSelectors();
     renderRequestBar();
     renderRequestPanel();
@@ -5443,7 +5554,7 @@
           { label: "Add request", disabled: !edit, action: () => newRequest(c.id) },
           { label: "Add folder", disabled: !edit, action: () => newFolder(c.id) },
           "-",
-          { label: "Share…", action: () => shareCollection(c) },
+          isLocal() ? null : { label: "Share…", action: () => shareCollection(c) },
           { label: "Rename", disabled: !edit, action: () => renameCollection(c) },
           { label: "Delete", danger: true, disabled: c.role !== "admin", action: () => deleteCollection(c) },
         ]),
@@ -5531,10 +5642,13 @@
     const edit = canEditCol();
     const toggle = saved.length
       ? el(
-          "span",
+          "button",
           {
             class: "chev-btn",
+            type: "button",
             title: open ? "Hide saved responses" : "Show saved responses",
+            "aria-label": open ? `Hide saved responses for ${r.name}` : `Show saved responses for ${r.name}`,
+            "aria-expanded": String(open),
             onclick: (e) => {
               e.stopPropagation();
               setExpanded(key, !open);
@@ -5545,29 +5659,56 @@
         )
       : el("span", { class: "chev-spacer" });
     const renaming = isRenaming("request", r.id);
-    const row = el(
-      renaming ? "div" : "button",
-      renaming ? { class: "tree-row request-item renaming" } : {
-        class: "tree-row request-item" + (active ? " active" : ""),
-        onkeydown: (e) => {
-          if (e.key === "F2" && edit) renameRequest(r);
-        },
-        type: "button",
-        title: r.name,
-        onclick: () => run(() => goToRequest(r)),
-        oncontextmenu: withMenu(() => [
-          { label: "Open", action: () => goToRequest(r) },
-          "-",
-          { label: "Rename", disabled: !edit, action: () => renameRequest(r) },
-          { label: "Duplicate", disabled: !edit, action: () => duplicateRequest(r) },
-          { label: "Move to collection root", disabled: !edit || !r.folder, action: () => moveRequest(r.id, null) },
-          { label: "Delete", danger: true, disabled: !edit, action: () => deleteRequest(r) },
-        ]),
-      },
-      toggle,
-      el("span", { class: `method-tag m-${r.method}` }, r.method === "DELETE" ? "DEL" : r.method === "OPTIONS" ? "OPT" : r.method),
-      nameLabel("request", r.id, r.name),
-    );
+    const reqMenu = withMenu(() => [
+      { label: "Open", action: () => goToRequest(r) },
+      "-",
+      { label: "Rename", disabled: !edit, action: () => renameRequest(r) },
+      { label: "Duplicate", disabled: !edit, action: () => duplicateRequest(r) },
+      { label: "Move to collection root", disabled: !edit || !r.folder, action: () => moveRequest(r.id, null) },
+      { label: "Delete", danger: true, disabled: !edit, action: () => deleteRequest(r) },
+    ]);
+    const methodTag = el("span", { class: `method-tag m-${r.method}` }, r.method === "DELETE" ? "DEL" : r.method === "OPTIONS" ? "OPT" : r.method);
+    const row = renaming
+      ? el("div", { class: "tree-row request-item renaming" }, toggle, methodTag, nameLabel("request", r.id, r.name))
+      : saved.length
+        ? el(
+            "div",
+            {
+              class: "tree-row request-item" + (active ? " active" : ""),
+              title: r.name,
+              oncontextmenu: reqMenu,
+            },
+            toggle,
+            el(
+              "button",
+              {
+                class: "tree-row-main",
+                type: "button",
+                onkeydown: (e) => {
+                  if (e.key === "F2" && edit) renameRequest(r);
+                },
+                onclick: () => run(() => goToRequest(r)),
+              },
+              methodTag,
+              nameLabel("request", r.id, r.name),
+            ),
+          )
+        : el(
+            "button",
+            {
+              class: "tree-row request-item" + (active ? " active" : ""),
+              onkeydown: (e) => {
+                if (e.key === "F2" && edit) renameRequest(r);
+              },
+              type: "button",
+              title: r.name,
+              onclick: () => run(() => goToRequest(r)),
+              oncontextmenu: reqMenu,
+            },
+            toggle,
+            methodTag,
+            nameLabel("request", r.id, r.name),
+          );
     indent(row, depth);
     if (edit && !renaming) {
       makeDraggable(row, { type: "request", id: r.id });
@@ -5670,25 +5811,6 @@
   }
 
   // ---------- Main area ----------
-
-  // The breadcrumb was removed (tabs took its place); the window title still names the request.
-  function renderHeader() {
-    if (!$("breadcrumb")) return;
-    // Each part is cut with an ellipsis on its own, so one long name cannot push the others out.
-    const parts = [
-      { text: S.workspace ? S.workspace.name : "—" },
-      { text: S.collection ? S.collection.name : "—" },
-    ];
-    if (S.draft) parts.push({ text: S.draft.name, strong: !S.savedView });
-    if (S.savedView) parts.push({ text: S.savedView.name, strong: true });
-    const nodes = [];
-    parts.forEach((part, i) => {
-      if (i) nodes.push(el("span", { class: "crumb-sep" }, "/"));
-      nodes.push(el(part.strong ? "strong" : "span", { class: "crumb", title: part.text }, part.text));
-    });
-    $("breadcrumb").replaceChildren(...nodes);
-  }
-
 
   function renderSelectors() {
     $("workspace-name").replaceChildren(
@@ -5815,6 +5937,7 @@
             class: "tab" + (t === S.reqTab ? " active" : ""),
             type: "button",
             role: "tab",
+            "aria-selected": String(t === S.reqTab),
             onclick: () => {
               S.reqTab = t;
               renderRequestPanel();
@@ -6416,6 +6539,7 @@
             class: "tab" + (t === tab ? " active" : ""),
             type: "button",
             role: "tab",
+            "aria-selected": String(t === tab),
             onclick: () => {
               S.resTab = t;
               renderResponse();
@@ -6433,6 +6557,7 @@
     if (S.sending && !S.savedView && S.draft && S.draft === S.sendingDraft) {
       const secs = Math.floor((Date.now() - S.sendStarted) / 1000);
       meta.replaceChildren(el("span", { class: "muted" }, `${secs} s`));
+      body.classList.remove("code-host");
       body.replaceChildren(
         el(
           "p",
@@ -6445,6 +6570,7 @@
 
     if (!r) {
       meta.replaceChildren();
+      body.classList.remove("code-host");
       body.replaceChildren(el("p", { class: "placeholder" }, "Send a request to see the response."));
       return;
     }
@@ -6629,7 +6755,11 @@
 
   // Blob URLs are used only when the app is opened in a plain browser (tests); in the desktop app
   // the page comes from the dkpreview protocol, which carries its own security policy.
-  async function previewUrl(r) {
+  async function previewUrl(r, { fresh = false } = {}) {
+    if (fresh && r.previewUrl) {
+      if (!window.__TAURI__ && String(r.previewUrl).startsWith("blob:")) URL.revokeObjectURL(r.previewUrl);
+      r.previewUrl = null;
+    }
     if (r.previewUrl) return r.previewUrl;
     const type = responseType(r) || (responseKind(r) === "html" ? "text/html" : "");
     if (window.__TAURI__) {
@@ -6659,22 +6789,35 @@
       holder.replaceChildren(binaryNote(r));
       return holder;
     }
-    previewUrl(r).then(
-      (url) => {
-        if (kind === "image" || kind === "svg") {
-          holder.classList.add("visualize-image");
-          holder.replaceChildren(el("img", { src: url, alt: "Response image" }));
-        } else if (kind === "pdf") {
-          holder.replaceChildren(el("iframe", { class: "visual-frame", src: url, title: "PDF response" }));
-        } else {
-          holder.replaceChildren(
-            el("div", { class: "visual-note" }, "Shown without scripts. Links, forms and scripts do not work here."),
-            el("iframe", { class: "visual-frame html", src: url, title: "HTML response", sandbox: "", referrerpolicy: "no-referrer" }),
-          );
-        }
-      },
-      (err) => holder.replaceChildren(el("p", { class: "placeholder" }, `Could not show the preview: ${errText(err)}`)),
-    );
+    const load = (retried) => {
+      previewUrl(r, { fresh: retried }).then(
+        (url) => {
+          const retry = () => {
+            if (retried) return;
+            load(true);
+          };
+          if (kind === "image" || kind === "svg") {
+            holder.classList.add("visualize-image");
+            const img = el("img", { src: url, alt: "Response image" });
+            img.addEventListener("error", retry, { once: true });
+            holder.replaceChildren(img);
+          } else if (kind === "pdf") {
+            const frame = el("iframe", { class: "visual-frame", src: url, title: "PDF response" });
+            frame.addEventListener("error", retry, { once: true });
+            holder.replaceChildren(frame);
+          } else {
+            const frame = el("iframe", { class: "visual-frame html", src: url, title: "HTML response", sandbox: "", referrerpolicy: "no-referrer" });
+            frame.addEventListener("error", retry, { once: true });
+            holder.replaceChildren(
+              el("div", { class: "visual-note" }, "Shown without scripts. Links, forms and scripts do not work here."),
+              frame,
+            );
+          }
+        },
+        (err) => holder.replaceChildren(el("p", { class: "placeholder" }, `Could not show the preview: ${errText(err)}`)),
+      );
+    };
+    load(false);
     return holder;
   }
 
@@ -6729,10 +6872,12 @@
       .map((h) => ({ key: h.key.trim(), value: h.value || "" }));
     const hasHeader = (name) => headers.some((h) => h.key.toLowerCase() === name);
 
-    if (d.authType === "bearer" && d.auth.token) {
-      headers.push({ key: "Authorization", value: `Bearer ${d.auth.token}` });
-    } else if (d.authType === "basic") {
-      headers.push({ key: "Authorization", value: `Basic ${utf8ToBase64(`${d.auth.username}:${d.auth.password}`)}` });
+    if (!hasHeader("authorization")) {
+      if (d.authType === "bearer" && d.auth.token) {
+        headers.push({ key: "Authorization", value: `Bearer ${d.auth.token}` });
+      } else if (d.authType === "basic") {
+        headers.push({ key: "Authorization", value: `Basic ${utf8ToBase64(`${d.auth.username}:${d.auth.password}`)}` });
+      }
     }
 
     let body = null;
@@ -7653,7 +7798,7 @@
       [
         { label: "New…", hint: "Ctrl+N", disabled: !signedIn || !S.workspace, action: openNewDialog },
         { label: "Environments and variables", disabled: !signedIn || !S.workspace, action: openEnvironmentsPage },
-        { label: "Share workspace…", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: () => openShare("workspace") },
+        isLocal() ? null : { label: "Share workspace…", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: () => openShare("workspace") },
         { label: "Workspace settings", disabled: !signedIn || !S.workspace || S.workspace.shared_only, action: openWorkspaceSettings },
         { label: "All workspaces", disabled: !signedIn, action: openAllWorkspaces },
         { label: "Console", hint: "Ctrl+Alt+C", disabled: !signedIn, action: () => toggleConsole() },
@@ -7668,7 +7813,7 @@
         { label: "Use system theme", checked: pref === "system", action: () => setTheme("system") },
         { label: "Colour themes…", action: openThemePicker },
         "-",
-        { label: "Sign out", disabled: !signedIn, action: signOut },
+        { label: isLocal() ? "Exit local mode" : "Sign out", disabled: !signedIn, action: signOut },
         { label: "Exit", hint: "Alt+F4", action: closeWindow },
       ],
       anchor,
@@ -7818,6 +7963,7 @@
   }
 
   function roleLabel(me) {
+    if (me.is_local) return "Local";
     const groups = me.groups || [];
     if (me.is_beta) return "Beta tester";
     if (me.is_admin) return "Admin";
@@ -7828,10 +7974,10 @@
 
   function renderTitlebar() {
     const bulb = $("feedback-btn");
-    bulb.classList.toggle("hidden", !S.me);
+    bulb.classList.toggle("hidden", !S.me || isLocal());
     bulb.classList.toggle("active", S.page === "feedback" || S.page === "fbticket");
     const chart = $("analytics-btn");
-    chart.classList.toggle("hidden", !(S.me && S.me.is_admin));
+    chart.classList.toggle("hidden", !(S.me && S.me.is_admin && !isLocal()));
     chart.classList.toggle("active", S.page === "analytics");
     const button = $("avatar-btn");
     if (!S.me) {
@@ -7886,12 +8032,12 @@
       ),
       el("div", { class: "menu-sep" }),
       item("Switch account…", switchAccount),
-      item("Change password…", openChangePassword),
+      me.is_local ? null : item("Change password…", openChangePassword),
       me.is_admin ? item("Users and roles", openAdminPage) : null,
       me.is_admin ? item("Analytics", openAnalytics) : null,
       item("Profile", () => {}, { disabled: true, hint: "Soon" }),
       el("div", { class: "menu-sep" }),
-      item("Sign out", signOut, { danger: true }),
+      item(me.is_local ? "Exit local mode" : "Sign out", signOut, { danger: true }),
     );
     const rect = anchor.getBoundingClientRect();
     openPopover(menu, rect.right - 260, rect.bottom + 6, anchor);
@@ -7921,7 +8067,24 @@
     $("avatar-btn").onclick = openAccountMenu;
     run(syncMaximised);
     const win = appWindow();
-    if (win) win.onResized(() => run(syncMaximised));
+    if (win) {
+      win.onResized(() => run(syncMaximised));
+      if (win.onCloseRequested) {
+        let allowClose = false;
+        win.onCloseRequested(async (event) => {
+          if (allowClose || !S.me || (!S.dirty && !S.saving)) return;
+          event.preventDefault();
+          if (await leaveDraft()) {
+            allowClose = true;
+            try {
+              await win.close();
+            } finally {
+              allowClose = false;
+            }
+          }
+        });
+      }
+    }
   }
 
   // ---------- Accounts: several windows, one account each ----------
@@ -8189,6 +8352,7 @@
         "Update and restart",
       );
       if (!ok) return;
+      if (S.me && !(await leaveDraft())) return;
       toast("Downloading the update…");
       await invoke("install_update");
     } catch (err) {

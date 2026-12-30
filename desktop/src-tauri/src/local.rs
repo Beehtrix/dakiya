@@ -27,6 +27,7 @@ pub fn local_me() -> Value {
         "groups": ["dakiya-editors"],
         "is_admin": false,
         "is_beta": false,
+        "is_local": true,
         "must_change_password": false,
     })
 }
@@ -888,7 +889,9 @@ mod tests {
 
         let (me, dirty) = store.handle("GET", "/api/me/", None);
         assert!(!dirty);
-        assert_eq!(me.unwrap()["username"].as_str(), Some("local"));
+        let me = me.unwrap();
+        assert_eq!(me["username"].as_str(), Some("local"));
+        assert_eq!(me["is_local"].as_bool(), Some(true));
         assert_eq!(
             store.handle("POST", "/api/me/", Some(json!({}))).0.unwrap_err(),
             "Password change is not available in Local Mode."
