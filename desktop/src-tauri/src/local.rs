@@ -631,4 +631,311 @@ mod tests {
         let (left_reqs, _) = store.handle("GET", &format!("/api/requests/?collection={cid}"), None);
         assert!(left_reqs.unwrap().as_array().unwrap().is_empty());
     }
+
+    #[test]
+    fn nested_folder_tree_and_recursive_delete_cascade() {
+        let mut store = LocalStore::seeded();
+        let col = store
+            .handle("POST", "/api/collections/", Some(json!({ "workspace": 1, "name": "TreeCol" })))
+            .0
+            .unwrap();
+        let cid = col["id"].as_u64().unwrap();
+
+        let root_f = store
+            .handle("POST", "/api/folders/", Some(json!({ "collection": cid, "parent": null, "name": "Root", "position": 0 })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let child_f = store
+            .handle("POST", "/api/folders/", Some(json!({ "collection": cid, "parent": root_f, "name": "Child", "position": 0 })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let grand_f = store
+            .handle("POST", "/api/folders/", Some(json!({ "collection": cid, "parent": child_f, "name": "Grandchild", "position": 0 })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let sibling_f = store
+            .handle("POST", "/api/folders/", Some(json!({ "collection": cid, "parent": null, "name": "Sibling", "position": 1 })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+
+        let r_root = store
+            .handle("POST", "/api/requests/", Some(json!({ "collection": cid, "folder": root_f, "name": "R1" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let r_grand = store
+            .handle("POST", "/api/requests/", Some(json!({ "collection": cid, "folder": grand_f, "name": "R2" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let r_sib = store
+            .handle("POST", "/api/requests/", Some(json!({ "collection": cid, "folder": sibling_f, "name": "RSib" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let r_top = store
+            .handle("POST", "/api/requests/", Some(json!({ "collection": cid, "folder": null, "name": "RTop" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+
+        let sr_root = store
+            .handle("POST", "/api/saved-responses/", Some(json!({ "request": r_root, "name": "SR1", "status": 200 })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let sr_grand = store
+            .handle("POST", "/api/saved-responses/", Some(json!({ "request": r_grand, "name": "SR2", "status": 201 })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let sr_sib = store
+            .handle("POST", "/api/saved-responses/", Some(json!({ "request": r_sib, "name": "SRSib", "status": 200 })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+
+        let (_, dirty) = store.handle("DELETE", &format!("/api/folders/{root_f}/"), None);
+        assert!(dirty);
+
+        // Root, child, and grandchild folders are gone; sibling remains.
+        let folders = store.handle("GET", &format!("/api/folders/?collection={cid}"), None).0.unwrap();
+        let fids: Vec<u64> = folders.as_array().unwrap().iter().map(|f| f["id"].as_u64().unwrap()).collect();
+        assert_eq!(fids, vec![sibling_f]);
+
+        // Requests inside deleted tree are gone; sibling and top-level requests remain.
+        let reqs = store.handle("GET", &format!("/api/requests/?collection={cid}"), None).0.unwrap();
+        let mut rids: Vec<u64> = reqs.as_array().unwrap().iter().map(|r| r["id"].as_u64().unwrap()).collect();
+        rids.sort();
+        let mut expected_rids = vec![r_sib, r_top];
+        expected_rids.sort();
+        assert_eq!(rids, expected_rids);
+
+        // Saved responses for deleted requests are gone; sibling saved response remains.
+        assert!(store.handle("GET", &format!("/api/saved-responses/{sr_root}/"), None).0.is_err());
+        assert!(store.handle("GET", &format!("/api/saved-responses/{sr_grand}/"), None).0.is_err());
+        assert!(store.handle("GET", &format!("/api/saved-responses/{sr_sib}/"), None).0.is_ok());
+    }
+
+    #[test]
+    fn saved_response_crud_and_collection_filter() {
+        let mut store = LocalStore::seeded();
+        let col2 = store
+            .handle("POST", "/api/collections/", Some(json!({ "workspace": 1, "name": "Other" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let req2 = store
+            .handle("POST", "/api/requests/", Some(json!({ "collection": col2, "name": "OtherReq" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+
+        let (sr1, dirty) = store.handle(
+            "POST",
+            "/api/saved-responses/",
+            Some(json!({
+                "request": 1,
+                "name": "OK 200",
+                "status": 200,
+                "status_text": "OK",
+                "body": "{\"ok\":true}",
+                "duration_ms": 12,
+                "size_bytes": 11,
+            })),
+        );
+        assert!(dirty);
+        let sr1_id = sr1.unwrap()["id"].as_u64().unwrap();
+        let sr2_id = store
+            .handle("POST", "/api/saved-responses/", Some(json!({ "request": req2, "name": "NotFound", "status": 404 })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+
+        // List returns summaries for all or filtered by collection.
+        let all = store.handle("GET", "/api/saved-responses/", None).0.unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        let filtered = store.handle("GET", "/api/saved-responses/?collection=1", None).0.unwrap();
+        let items = filtered.as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"].as_u64(), Some(sr1_id));
+        assert!(items[0].get("body").is_none());
+
+        // Detail read includes full body.
+        let (detail, dirty) = store.handle("GET", &format!("/api/saved-responses/{sr1_id}/"), None);
+        assert!(!dirty);
+        assert_eq!(detail.unwrap()["body"].as_str(), Some("{\"ok\":true}"));
+
+        // PATCH updates name only.
+        let (patched, dirty) = store.handle("PATCH", &format!("/api/saved-responses/{sr1_id}/"), Some(json!({ "name": "Renamed 200", "status": 500 })));
+        assert!(dirty);
+        let patched = patched.unwrap();
+        assert_eq!(patched["name"].as_str(), Some("Renamed 200"));
+        assert_eq!(patched["status"].as_u64(), Some(200));
+
+        // DELETE removes saved response; deleting parent request cascades remaining saved responses.
+        let (_, dirty) = store.handle("DELETE", &format!("/api/saved-responses/{sr1_id}/"), None);
+        assert!(dirty);
+        assert_eq!(store.handle("GET", "/api/saved-responses/?collection=1", None).0.unwrap().as_array().unwrap().len(), 0);
+        store.handle("DELETE", &format!("/api/requests/{req2}/"), None).0.unwrap();
+        assert!(store.handle("GET", &format!("/api/saved-responses/{sr2_id}/"), None).0.is_err());
+    }
+
+    #[test]
+    fn environment_and_variable_crud_and_filtering() {
+        let mut store = LocalStore::seeded();
+        let (env, dirty) = store.handle("POST", "/api/environments/", Some(json!({ "workspace": 1, "name": "Staging" })));
+        assert!(dirty);
+        let eid = env.unwrap()["id"].as_u64().unwrap();
+
+        let (patched_env, dirty) = store.handle("PATCH", &format!("/api/environments/{eid}/"), Some(json!({ "name": "Prod" })));
+        assert!(dirty);
+        assert_eq!(patched_env.unwrap()["name"].as_str(), Some("Prod"));
+
+        let envs = store.handle("GET", "/api/environments/?workspace=1", None).0.unwrap();
+        assert_eq!(envs.as_array().unwrap().len(), 2);
+
+        // Create environment-scoped, collection-scoped, and dual-scoped variables.
+        let v_env = store
+            .handle("POST", "/api/variables/", Some(json!({ "environment": eid, "collection": null, "key": "apiKey", "value": "secret", "is_secret": true })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let v_col = store
+            .handle("POST", "/api/variables/", Some(json!({ "environment": null, "collection": 1, "key": "colVar", "value": "abc" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let v_both = store
+            .handle("POST", "/api/variables/", Some(json!({ "environment": eid, "collection": 1, "key": "both", "value": "xyz" })))
+            .0
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+
+        let by_env = store.handle("GET", &format!("/api/variables/?environment={eid}"), None).0.unwrap();
+        assert_eq!(by_env.as_array().unwrap().len(), 2);
+        let by_col = store.handle("GET", "/api/variables/?collection=1", None).0.unwrap();
+        assert_eq!(by_col.as_array().unwrap().len(), 2);
+        let by_both = store.handle("GET", &format!("/api/variables/?environment={eid}&collection=1"), None).0.unwrap();
+        assert_eq!(by_both.as_array().unwrap().len(), 1);
+        assert_eq!(by_both.as_array().unwrap()[0]["id"].as_u64(), Some(v_both));
+
+        // PATCH variable.
+        let (patched_v, dirty) = store.handle("PATCH", &format!("/api/variables/{v_env}/"), Some(json!({ "value": "rotated", "is_secret": false })));
+        assert!(dirty);
+        let patched_v = patched_v.unwrap();
+        assert_eq!(patched_v["value"].as_str(), Some("rotated"));
+        assert_eq!(patched_v["is_secret"].as_bool(), Some(false));
+
+        // DELETE environment cascades its variables but keeps collection-only variables.
+        let (_, dirty) = store.handle("DELETE", &format!("/api/environments/{eid}/"), None);
+        assert!(dirty);
+        assert_eq!(store.handle("GET", &format!("/api/variables/?environment={eid}"), None).0.unwrap().as_array().unwrap().len(), 0);
+        let remaining_col = store.handle("GET", "/api/variables/?collection=1", None).0.unwrap();
+        assert_eq!(remaining_col.as_array().unwrap().len(), 1);
+        assert_eq!(remaining_col.as_array().unwrap()[0]["id"].as_u64(), Some(v_col));
+
+        // Explicit DELETE variable removes it.
+        store.handle("DELETE", &format!("/api/variables/{v_col}/"), None).0.unwrap();
+        assert_eq!(store.handle("GET", "/api/variables/?collection=1", None).0.unwrap().as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn bulk_workspace_visibility_toggle() {
+        let mut store = LocalStore::seeded();
+        let w2 = store.handle("POST", "/api/workspaces/", Some(json!({ "name": "Two" }))).0.unwrap()["id"].as_u64().unwrap();
+        let w3 = store.handle("POST", "/api/workspaces/", Some(json!({ "name": "Three" }))).0.unwrap()["id"].as_u64().unwrap();
+
+        let (res, dirty) = store.handle(
+            "POST",
+            "/api/workspaces/visibility/",
+            Some(json!({ "ids": [1, w2, 9999], "visibility": "shared" })),
+        );
+        assert!(dirty);
+        assert_eq!(res.unwrap()["changed"].as_u64(), Some(2));
+
+        let ws = store.handle("GET", "/api/workspaces/", None).0.unwrap();
+        let find = |id: u64| ws.as_array().unwrap().iter().find(|w| w["id"].as_u64() == Some(id)).unwrap()["visibility"].as_str().unwrap();
+        assert_eq!(find(1), "shared");
+        assert_eq!(find(w2), "shared");
+        assert_eq!(find(w3), "private");
+    }
+
+    #[test]
+    fn local_stubs_return_expected_shapes() {
+        let mut store = LocalStore::seeded();
+
+        let (me, dirty) = store.handle("GET", "/api/me/", None);
+        assert!(!dirty);
+        assert_eq!(me.unwrap()["username"].as_str(), Some("local"));
+        assert_eq!(
+            store.handle("POST", "/api/me/", Some(json!({}))).0.unwrap_err(),
+            "Password change is not available in Local Mode."
+        );
+
+        assert_eq!(store.handle("GET", "/api/people/", None).0.unwrap(), json!([]));
+        assert_eq!(store.handle("GET", "/api/analytics/", None).0.unwrap(), json!({ "ready": false }));
+        assert_eq!(store.handle("POST", "/api/usage/send/", Some(json!({}))).0.unwrap(), Value::Null);
+        assert_eq!(store.handle("GET", "/api/feedback/", None).0.unwrap(), json!({ "results": [] }));
+        assert_eq!(
+            store.handle("POST", "/api/feedback/", Some(json!({}))).0.unwrap_err(),
+            "Feedback requires a server connection."
+        );
+        assert_eq!(store.handle("GET", "/api/workspaces/1/access/", None).0.unwrap(), json!([]));
+        assert_eq!(store.handle("POST", "/api/workspaces/1/access/", Some(json!({}))).0.unwrap(), json!([]));
+        assert_eq!(store.handle("POST", "/api/workspaces/1/presence/", Some(json!({}))).0.unwrap(), json!([]));
+        assert_eq!(store.handle("DELETE", "/api/workspaces/1/presence/", None).0.unwrap(), Value::Null);
+        assert_eq!(store.handle("GET", "/api/collections/1/access/", None).0.unwrap(), json!([]));
+        assert_eq!(store.handle("GET", "/api/admin/users/", None).0.unwrap(), json!([]));
+    }
+
+    #[test]
+    fn invalid_paths_and_missing_resources_return_clear_errors() {
+        let mut store = LocalStore::seeded();
+
+        let (res, dirty) = store.handle("GET", "/not-api/workspaces/", None);
+        assert!(!dirty);
+        assert_eq!(res.unwrap_err(), "Invalid local API path.");
+
+        let (res, dirty) = store.handle("GET", "/api/unknown/", None);
+        assert!(!dirty);
+        assert_eq!(res.unwrap_err(), "Not available in Local Mode: GET /api/unknown/");
+
+        for (method, path, expected) in [
+            ("PATCH", "/api/workspaces/999/", "Workspace not found."),
+            ("PATCH", "/api/collections/999/", "Collection not found."),
+            ("PATCH", "/api/folders/999/", "Folder not found."),
+            ("GET", "/api/requests/999/", "Request not found."),
+            ("PATCH", "/api/requests/999/", "Request not found."),
+            ("GET", "/api/saved-responses/999/", "Saved response not found."),
+            ("PATCH", "/api/saved-responses/999/", "Saved response not found."),
+            ("PATCH", "/api/environments/999/", "Environment not found."),
+            ("PATCH", "/api/variables/999/", "Variable not found."),
+        ] {
+            let (res, dirty) = store.handle(method, path, Some(json!({ "name": "x" })));
+            assert!(!dirty, "{method} {path} should not mark dirty");
+            assert_eq!(res.unwrap_err(), expected, "{method} {path}");
+        }
+    }
 }

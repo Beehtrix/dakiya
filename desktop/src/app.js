@@ -267,6 +267,7 @@
     const p = activePopover;
     if (!p) return;
     activePopover = null;
+    if (p.anchor && p.anchor.hasAttribute("aria-expanded")) p.anchor.setAttribute("aria-expanded", "false");
     p.node.remove();
     document.removeEventListener("mousedown", p.onDown, true);
     document.removeEventListener("keydown", p.onKey, true);
@@ -297,6 +298,7 @@
     document.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", closePopover);
     window.addEventListener("blur", closePopover);
+    if (anchor && anchor.hasAttribute("aria-expanded")) anchor.setAttribute("aria-expanded", "true");
     activePopover = { node, anchor, onDown, onKey };
   }
 
@@ -1474,6 +1476,75 @@
     S.saved = S.saved.filter((x) => x.id !== row.id);
     if (S.savedView && S.savedView.id === row.id) S.savedView = null;
     renderAll();
+  }
+
+  function promptCreateWorkspace() {
+    const input = el("input", { class: "kv-input", placeholder: "Workspace name", maxlength: 100 });
+    const err = el("div", { class: "error-text" });
+    let dlg = null;
+    const submit = async (e) => {
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name) {
+        err.textContent = "Enter a workspace name.";
+        input.focus();
+        return;
+      }
+      err.textContent = "";
+      try {
+        await createWorkspace(name);
+        dlg.close();
+      } catch (ex) {
+        err.textContent = errText(ex);
+      }
+    };
+    const form = el(
+      "form",
+      { class: "dialog-body", onsubmit: submit },
+      el("label", { class: "field" }, el("span", { class: "field-label" }, "Name"), input),
+      err,
+      el(
+        "div",
+        { class: "dialog-actions" },
+        el("button", { class: "btn-secondary", type: "button", onclick: () => dlg.close() }, "Cancel"),
+        el("button", { class: "btn-primary", type: "submit" }, "Create workspace"),
+      ),
+    );
+    dlg = showDialog("New workspace", form);
+    input.focus();
+  }
+
+  function openNewMenu() {
+    const anchor = $("new-btn");
+    if (activePopover && activePopover.anchor === anchor) return closePopover();
+    const rect = anchor.getBoundingClientRect();
+    const hasWs = !!S.workspace;
+    const hasCol = !!S.collection;
+    const editWs = hasWs && canEditWs();
+    const editCol = hasCol && canEditCol();
+    const colHint = !hasWs ? "No workspace" : !hasCol ? "No collection" : !canEditCol() ? "Read-only" : S.collection.name;
+    const wsHint = !hasWs ? "No workspace" : !canEditWs() ? "Read-only" : S.workspace.name;
+    showMenu(
+      rect.left,
+      rect.bottom + 4,
+      [
+        { label: "New Request", hint: colHint, disabled: !editCol, action: () => newRequest() },
+        { label: "New Folder", hint: colHint, disabled: !editCol, action: () => newFolder() },
+        { label: "New Collection", hint: wsHint, disabled: !editWs, action: newCollection },
+        "-",
+        {
+          label: "New Environment",
+          hint: wsHint,
+          disabled: !editWs,
+          action: async () => {
+            await openEnvironmentsPage();
+            await newEnvironment();
+          },
+        },
+        { label: "New Workspace…", disabled: !S.me, action: promptCreateWorkspace },
+      ],
+      anchor,
+    );
   }
 
   // ---------- "New" dialog and workspace picker ----------
@@ -5684,7 +5755,7 @@
     };
 
     $("delete-request").disabled = !S.draft || isRO() || !!S.savedView;
-    $("new-btn").disabled = !S.workspace;
+    $("new-btn").disabled = !S.me;
     $("vars-btn").disabled = !S.workspace;
 
     // While a request runs, Send becomes Cancel (slow APIs can take minutes).
@@ -7979,7 +8050,7 @@
         await loadEnvVars();
         renderAll();
       });
-    $("new-btn").onclick = openNewDialog;
+    $("new-btn").onclick = openNewMenu;
     $("delete-request").onclick = () => run(deleteDraft);
     $("vars-btn").onclick = () => run(() => openEnvironmentsPage());
     $("send").onclick = () => run(() => (S.sending ? invoke("cancel_request") : send()));

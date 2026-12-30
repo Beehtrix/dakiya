@@ -1,28 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#2b251f"/>
-      <stop offset="100%" stop-color="#1a1612"/>
+      <stop offset="0%" stop-color="#2d2620"/>
+      <stop offset="100%" stop-color="#181411"/>
     </linearGradient>
-    <linearGradient id="wing-top" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#f0a854"/>
-      <stop offset="100%" stop-color="#d47a2a"/>
+    <linearGradient id="wing-left" x1="96" y1="232" x2="412" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5b864"/>
+      <stop offset="100%" stop-color="#d97d28"/>
     </linearGradient>
-    <linearGradient id="wing-bottom" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#b85d19"/>
-      <stop offset="100%" stop-color="#8c410d"/>
+    <linearGradient id="wing-right" x1="314" y1="398" x2="412" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e8933c"/>
+      <stop offset="100%" stop-color="#b85a16"/>
     </linearGradient>
   </defs>
-  <!-- Rounded espresso app tile -->
-  <rect x="0" y="0" width="512" height="512" rx="108" fill="url(#bg)"/>
-  <!-- Subtle inner rim -->
-  <rect x="3" y="3" width="506" height="506" rx="105" fill="none" stroke="#f0a854" stroke-opacity="0.16" stroke-width="4"/>
-  <!-- Upper wing of folded paper plane -->
-  <path d="M96 244 L408 118 L244 294 Z" fill="url(#wing-top)"/>
-  <!-- Lower wing of folded paper plane -->
-  <path d="M244 294 L408 118 L314 398 L258 312 Z" fill="url(#wing-bottom)"/>
-  <!-- Crisp cream center fold / nose crease -->
-  <path d="M214 274 L408 118 L256 322 L214 374 Z" fill="#f7efe3"/>
-  <!-- Small shadow pocket under inner fold -->
-  <path d="M214 274 L256 322 L214 374 Z" fill="#6e330b"/>
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="2.5" y="2.5" width="507" height="507" rx="109.5" fill="none" stroke="#f0a854" stroke-opacity="0.22" stroke-width="5"/>
+  <!-- Left wing (warm amber-gold) -->
+  <polygon points="96,232 412,118 196,276" fill="url(#wing-left)"/>
+  <!-- Right wing (terracotta) -->
+  <polygon points="254,318 412,118 314,398" fill="url(#wing-right)"/>
+  <!-- Inner keel lit face (cream) -->
+  <polygon points="196,276 412,118 226,296 206,372" fill="#f7efe3"/>
+  <!-- Center fold shadow -->
+  <polygon points="226,296 412,118 254,318" fill="#8a4212"/>
+  <!-- Deep keel tuck -->
+  <polygon points="206,372 226,296 254,318" fill="#5c2a09"/>
 </svg>
