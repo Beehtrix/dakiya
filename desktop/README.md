@@ -9,7 +9,8 @@ Sign-in (server account or Local Mode), workspaces, collections and folders, req
 - **Servers:** click **Change…** on the sign-in screen (or **Servers…** in the menu) to add, test, and switch between live, self-hosted, or local backend servers without rebuilding. Saved server profiles are stored in `<app_local_data_dir>/servers.json` (`0o600` on Unix). `DAKIYA_API_URL` and `DAKIYA_AUTH_URL` still override the initial server on launch.
 - **Local Mode:** click **Continue without account** on the sign-in screen, or launch with `DAKIYA_LOCAL=1` (`true` also accepted). Workspaces, collections, folders, requests, saved responses, environments, and variables are stored locally in `<app_local_data_dir>/local-data.json` without a backend server. Server-only features (feedback, sharing, workspace visibility, and password change) are hidden while in Local Mode.
 - **Code snippets:** the `</>` button beside Send opens a sidebar with the request as cURL, Node.js (fetch), Python (requests) or Bash. Secret variables and Auth credentials show as `YOUR_...` placeholders unless "Include secret values" is ticked.
-- **Updates:** configure your own minisign public key and release feed URL in `src-tauri/tauri.conf.json` (`plugins.updater`) and set `bundle.createUpdaterArtifacts` to `true` to enable signed OTA updates. Dev builds never update.
+- **Settings modal (`⌘,` / `Ctrl+,`):** central modal consolidating Appearance (theme mode & colour palettes), Servers, MCP server, Certificate exceptions, Updates, and About.
+- **Updates:** signed over-the-air updates (Windows `.exe` and macOS `.app.tar.gz`) are published via GitHub Releases (`latest.json`) using `TAURI_SIGNING_PRIVATE_KEY` in `.github/workflows/release.yml`. Users can toggle automatic startup checks, check manually, install & restart in-app, or download the latest installer manually from GitHub Releases. Dev builds never update.
 
 ## Layout
 
